@@ -96,13 +96,13 @@ namespace Updater {
                     ".zip";
         }
 
-        std::string artifactDownloadUrl(b_music_base_ncm::HttpClient& client, std::int64_t runId,
+        std::string artifactDownloadUrl(b_music_base_ncm::HttpClient& client, std::int64_t workflowRunId,
                                         const std::string& token) {
-            if (runId <= 0 || token.empty()) {
+            if (workflowRunId <= 0 || token.empty()) {
                 return std::string();
             }
             const std::string url = "https://api.github.com/repos/bi-software/b-music/actions/runs/" +
-                    std::to_string(runId) + "/artifacts?per_page=100";
+                    std::to_string(workflowRunId) + "/artifacts?per_page=100";
             std::string error;
             std::optional<b_music_base_ncm::HttpResponse> response = get(client, url, githubHeaders(token), error);
             if (!response) {
@@ -115,9 +115,9 @@ namespace Updater {
             }
             for (const nlohmann::json& artifact : document["artifacts"]) {
                 if (artifact.is_object() && artifact.value("name", std::string()) == artifactName() &&
-                    !artifact.value("expired", true) && artifact.contains("archive_download_url") &&
-                    artifact["archive_download_url"].is_string()) {
-                    return artifact["archive_download_url"].get<std::string>();
+                    !artifact.value("expired", true) && artifact.contains("id") && artifact["id"].is_number_integer()) {
+                    return "https://api.github.com/repos/bi-software/b-music/actions/artifacts/" +
+                            std::to_string(artifact["id"].get<std::int64_t>()) + "/zip";
                 }
             }
             return std::string();
