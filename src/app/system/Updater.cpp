@@ -90,6 +90,12 @@ namespace Updater {
 
         std::string artifactName();
 
+        std::string nightlyLinkUrl(std::string_view branch) {
+            const std::string ref = branch.empty() ? "master" : std::string(branch);
+            return "https://nightly.link/bi-software/b-music/workflows/build.yml/" + ref + "/" + artifactName() +
+                    ".zip";
+        }
+
         std::string artifactDownloadUrl(b_music_base_ncm::HttpClient& client, std::int64_t runId,
                                         const std::string& token) {
             if (runId <= 0 || token.empty()) {
@@ -130,15 +136,15 @@ namespace Updater {
 
         std::string artifactName() {
 #ifdef _WIN32
-            return "b-music-windows-x86_64.zip";
+            return "b-music-windows-x86_64";
 #elif defined(__APPLE__)
 #if defined(__aarch64__) || defined(__arm64__)
-            return "b-music-macos-arm64.zip";
+            return "b-music-macos-arm64";
 #else
-            return "b-music-macos-x86_64.zip";
+            return "b-music-macos-x86_64";
 #endif
 #else
-            return "b-music-linux-x86_64.zip";
+            return "b-music-linux-x86_64";
 #endif
         }
 
@@ -182,6 +188,7 @@ namespace Updater {
             return out;
         }
         out.headSha = run["head_sha"].get<std::string>();
+        out.branch = run.value("head_branch", std::string("master"));
         out.runId = run.value("id", std::int64_t(0));
         if (*B_MUSIC_COMMIT == '\0') {
             out.newer = true;
@@ -192,7 +199,7 @@ namespace Updater {
         return out;
     }
 
-    InstallResult install(std::int64_t runId, std::stop_token token,
+    InstallResult install(std::int64_t runId, std::string branch, std::stop_token token,
                           const std::function<bool(std::uint64_t, std::uint64_t)>& progress) {
         InstallResult out;
         if (token.stop_requested()) {
@@ -223,8 +230,7 @@ namespace Updater {
             downloadError = downloadArchive(*client, actionsUrl, archive, githubHeaders(credentialToken));
         }
         if (!std::filesystem::exists(archive)) {
-            const std::string url =
-                    "https://nightly.link/bi-software/b-music/workflows/build.yml/master/" + artifactName();
+            const std::string url = nightlyLinkUrl(branch);
             downloadError = downloadArchive(*client, url, archive, {{"User-Agent", "B-Music-Updater"}});
         }
         if (!std::filesystem::exists(archive)) {
