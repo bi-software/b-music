@@ -8,6 +8,7 @@
 #include "app/system/Paths.h"
 #include "app/system/Platform.h"
 #include "app/system/ProxyHttp.h"
+#include "app/system/Updater.h"
 #include "ui/imgui/panel/Icon.h"
 #include "ui/imgui/panel/NewUi.h"
 #include "ui/imgui/panel/UiCommon.h"
@@ -165,7 +166,8 @@ namespace SettingsScreen {
             bool download;
 
             explicit QualityChoice(bool download)
-                : Choice(download ? "settings#downloadQuality" : "settings#quality"), download(download) {}
+                : Choice(download ? "settings#downloadQuality" : "settings#quality"),
+                  download(download) {}
 
             const char* name(int value) const {
                 return value == -1 ? "跟随播放音质" : Player::qualityName((Player::Quality) value);
@@ -350,8 +352,7 @@ namespace SettingsScreen {
                    ModeBinding::mapped<Lyrics::Priority>(
                            "settings#lyricPriority", [] { return Lyrics::priority(); },
                            [](Lyrics::Priority value) { Lyrics::setPriority(value); },
-                           {{Lyrics::Priority::Amll, "AMLL-TTML 数据库"},
-                            {Lyrics::Priority::Ncm, "网易云歌词"}}),
+                           {{Lyrics::Priority::Amll, "AMLL-TTML 数据库"}, {Lyrics::Priority::Ncm, "网易云歌词"}}),
                    y, blocked);
             y += Page::ROW_H;
 
@@ -770,6 +771,12 @@ namespace SettingsScreen {
             toggle(
                     "settings#systemProxy", [] { return ProxyHttp::enabled(); },
                     [](bool on) { ProxyHttp::setEnabled(on); }, y, blocked);
+            y += Page::ROW_H;
+
+            Page::label("使用 gh CLI 登录凭据检查更新", y);
+            toggle(
+                    "settings#githubUpdaterCredentials", [] { return Updater::useGitHubCliCredentials(); },
+                    [](bool on) { Updater::setUseGitHubCliCredentials(on); }, y, blocked);
         }
 
         void dataRows(float y, bool blocked) {
@@ -792,7 +799,7 @@ namespace SettingsScreen {
         }
 
         void generalSection(bool covered) {
-            std::vector<Group> groups = {{"声音和网络", 2, appRows}, {"数据", 1, dataRows}};
+            std::vector<Group> groups = {{"声音和网络", 3, appRows}, {"数据", 1, dataRows}};
             if (Appearance::traySupported()) {
                 groups.insert(groups.begin(), {"窗口", 1, closeRows});
             }

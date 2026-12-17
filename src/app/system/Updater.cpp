@@ -2,52 +2,130 @@
 
 #include "GitCommit.h"
 #include "app/system/AppInfo.h"
+#include "app/system/Config.h"
 #include "app/system/Files.h"
 #include "app/system/Platform.h"
 #include "app/system/ProxyHttp.h"
 #include "app/system/Zip.h"
 
+#include <core/network/http.hpp>
 #include <nlohmann/json.hpp>
 
 #include <chrono>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string_view>
 
 namespace Updater {
 
+    bool useGitHubCliCredentials() {
+        return Config::data().value("useGitHubCliCredentials", false);
+    }
+
+    void setUseGitHubCliCredentials(bool enabled) {
+        Config::data()["useGitHubCliCredentials"] = enabled;
+        Config::save();
+    }
+
     namespace {
         constexpr std::string_view ACTIONS_URL =
                 "https://api.github.com/repos/bi-software/b-music/actions/workflows/build.yml/runs?per_page=1";
 
-        std::string quote(const std::string& value) {
-            std::string out = "\"";
-            for (char c : value) {
-                if (c == '"') {
-                    out += '\\';
-                }
-                out += c;
-            }
-            out += '"';
-            return out;
-        }
-
-        const char* nullDevice() {
+        std::string githubToken() {
 #ifdef _WIN32
-            return "NUL";
+            constexpr const char* command = "gh auth token 2>NUL";
 #else
-            return "/dev/null";
+            constexpr const char* command = "gh auth token 2>/dev/null";
 #endif
+            std::optional<std::string> result = Platform::commandOutput(command);
+            if (!result) {
+                return std::string();
+            }
+            const size_t first = result->find_first_not_of(" \t\r\n");
+            if (first == std::string::npos) {
+                return std::string();
+            }
+            const size_t last = result->find_last_not_of(" \t\r\n");
+            return result->substr(first, last - first + 1);
         }
 
-        std::string queryActions() {
-            const std::string command = "gh api " + quote(std::string(ACTIONS_URL)) +
-                    " -H \"Accept: application/vnd.github+json\" 2>" + nullDevice();
-            if (std::optional<std::string> result = Platform::commandOutput(command)) {
-                return *result;
+        std::unique_ptr<b_music_base_ncm::HttpClient> createHttpClient() {
+            b_music_base_ncm::HttpConfig config;
+            config.connect_timeout_ms = 15000;
+            config.read_timeout_ms = 30000;
+            config.follow_redirects = true;
+            if (ProxyHttp::enabled()) {
+                config.proxy_url = Platform::systemProxy();
             }
-            ProxyHttp::Response response = ProxyHttp::get(std::string(ACTIONS_URL));
-            return response.reached && response.status == 200 ? response.body : std::string();
+            return std::make_unique<b_music_base_ncm::HttpClient>(std::move(config));
+        }
+
+        std::vector<std::pair<std::string, std::string>> githubHeaders(const std::string& token) {
+            std::vector<std::pair<std::string, std::string>> headers = {
+                    {"Accept", "application/vnd.github+json"},
+                    {"X-GitHub-Api-Version", "2022-11-28"},
+                    {"User-Agent", "B-Music-Updater"},
+            };
+            if (!token.empty()) {
+                headers.emplace_back("Authorization", "Bearer " + token);
+            }
+            return headers;
+        }
+
+        std::optional<b_music_base_ncm::HttpResponse>
+        get(b_music_base_ncm::HttpClient& client, const std::string& url,
+            const std::vector<std::pair<std::string, std::string>>& headers, std::string& error) {
+            auto response = client.raw_request(b_music_base_ncm::HttpMethod::Get, url, {}, headers, false);
+            if (!response) {
+                error = response.error().message;
+                return std::nullopt;
+            }
+            if (response->status_code != 200) {
+                error = "服务器返回 " + std::to_string(response->status_code);
+                return std::nullopt;
+            }
+            return std::move(response).value();
+        }
+
+        std::string artifactName();
+
+        std::string artifactDownloadUrl(b_music_base_ncm::HttpClient& client, std::int64_t runId,
+                                        const std::string& token) {
+            if (runId <= 0 || token.empty()) {
+                return std::string();
+            }
+            const std::string url = "https://api.github.com/repos/bi-software/b-music/actions/runs/" +
+                    std::to_string(runId) + "/artifacts?per_page=100";
+            std::string error;
+            std::optional<b_music_base_ncm::HttpResponse> response = get(client, url, githubHeaders(token), error);
+            if (!response) {
+                return std::string();
+            }
+            nlohmann::json document = nlohmann::json::parse(response->body, nullptr, false);
+            if (document.is_discarded() || !document.is_object() || !document.contains("artifacts") ||
+                !document["artifacts"].is_array()) {
+                return std::string();
+            }
+            for (const nlohmann::json& artifact : document["artifacts"]) {
+                if (artifact.is_object() && artifact.value("name", std::string()) == artifactName() &&
+                    !artifact.value("expired", true) && artifact.contains("archive_download_url") &&
+                    artifact["archive_download_url"].is_string()) {
+                    return artifact["archive_download_url"].get<std::string>();
+                }
+            }
+            return std::string();
+        }
+
+        std::string downloadArchive(b_music_base_ncm::HttpClient& client, const std::string& url,
+                                    const std::filesystem::path& archive,
+                                    const std::vector<std::pair<std::string, std::string>>& headers) {
+            std::string error;
+            std::optional<b_music_base_ncm::HttpResponse> response = get(client, url, headers, error);
+            if (!response || !Files::write(archive, response->body)) {
+                return response ? "无法保存更新包" : error;
+            }
+            return std::string();
         }
 
         std::string artifactName() {
@@ -74,14 +152,6 @@ namespace Updater {
 #endif
         }
 
-        std::string downloadArchive(const std::string& url, const std::filesystem::path& archive,
-                                    const std::function<bool(std::uint64_t, std::uint64_t)>& progress) {
-            ProxyHttp::Response response = ProxyHttp::download(url, progress);
-            if (!response.reached || response.status != 200 || !Files::write(archive, response.body)) {
-                return ProxyHttp::describe(response);
-            }
-            return std::string();
-        }
     }
 
     CheckResult check(std::stop_token token) {
@@ -90,12 +160,16 @@ namespace Updater {
             out.error = "已取消";
             return out;
         }
-        const std::string body = queryActions();
-        if (body.empty()) {
-            out.error = "无法获取构建列表";
+        const std::string credentialToken = useGitHubCliCredentials() ? githubToken() : std::string();
+        std::unique_ptr<b_music_base_ncm::HttpClient> client = createHttpClient();
+        std::string error;
+        std::optional<b_music_base_ncm::HttpResponse> response =
+                get(*client, std::string(ACTIONS_URL), githubHeaders(credentialToken), error);
+        if (!response) {
+            out.error = error.empty() ? "无法获取构建列表" : error;
             return out;
         }
-        nlohmann::json document = nlohmann::json::parse(body, nullptr, false);
+        nlohmann::json document = nlohmann::json::parse(response->body, nullptr, false);
         if (document.is_discarded() || !document.is_object() || !document.contains("workflow_runs") ||
             !document["workflow_runs"].is_array() || document["workflow_runs"].empty()) {
             out.error = "构建列表格式无效";
@@ -139,48 +213,47 @@ namespace Updater {
             out.error = "无法创建更新目录";
             return out;
         }
-        const std::string ghCommand = "gh run download " + std::to_string(runId) +
-                " --repo bi-software/b-music --name " + quote(artifactName()) + " --dir " + quote(folder.string()) +
-                " >" + nullDevice() + " 2>" + nullDevice();
-        std::filesystem::path source;
-        if (runId > 0 && Platform::commandOutput(ghCommand)) {
-            std::error_code walkError;
-            for (std::filesystem::recursive_directory_iterator it(folder, walkError), end; !walkError && it != end;
-                 it.increment(walkError)) {
-                if (it->is_regular_file(walkError) && isCandidate(it->path().filename().string())) {
-                    source = it->path();
-                    break;
-                }
-            }
-        }
+        const std::string credentialToken = useGitHubCliCredentials() ? githubToken() : std::string();
+        std::unique_ptr<b_music_base_ncm::HttpClient> client = createHttpClient();
         const std::filesystem::path archive =
                 std::filesystem::temp_directory_path() / ("b-music-update-" + std::to_string(stamp) + ".zip");
-        if (source.empty()) {
+        const std::string actionsUrl = artifactDownloadUrl(*client, runId, credentialToken);
+        std::string downloadError;
+        if (!actionsUrl.empty()) {
+            downloadError = downloadArchive(*client, actionsUrl, archive, githubHeaders(credentialToken));
+        }
+        if (!std::filesystem::exists(archive)) {
             const std::string url =
                     "https://nightly.link/bi-software/b-music/workflows/build.yml/master/" + artifactName();
-            if (std::string error = downloadArchive(url, archive, progress); !error.empty()) {
-                std::filesystem::remove_all(folder, ec);
-                out.error = error;
-                return out;
-            }
-            std::optional<ZipReader> zip = ZipReader::open(archive);
-            if (!zip) {
-                out.error = "更新包无效";
-                return out;
-            }
-            std::optional<std::vector<ZipReader::Entry>> entries = zip->entries();
-            if (!entries) {
-                out.error = "更新包无效";
-                return out;
-            }
-            for (const ZipReader::Entry& entry : *entries) {
-                if (!entry.directory && isCandidate(entry.name)) {
-                    const std::filesystem::path unpacked = folder / std::filesystem::path(entry.name).filename();
-                    if (zip->extract(entry.name, unpacked)) {
-                        source = unpacked;
-                    }
-                    break;
+            downloadError = downloadArchive(*client, url, archive, {{"User-Agent", "B-Music-Updater"}});
+        }
+        if (!std::filesystem::exists(archive)) {
+            std::filesystem::remove_all(folder, ec);
+            out.error = downloadError.empty() ? "无法下载更新包" : downloadError;
+            return out;
+        }
+        std::optional<ZipReader> zip = ZipReader::open(archive);
+        if (!zip) {
+            std::filesystem::remove(archive, ec);
+            std::filesystem::remove_all(folder, ec);
+            out.error = "更新包无效";
+            return out;
+        }
+        std::optional<std::vector<ZipReader::Entry>> entries = zip->entries();
+        if (!entries) {
+            std::filesystem::remove(archive, ec);
+            std::filesystem::remove_all(folder, ec);
+            out.error = "更新包无效";
+            return out;
+        }
+        std::filesystem::path source;
+        for (const ZipReader::Entry& entry : *entries) {
+            if (!entry.directory && isCandidate(entry.name)) {
+                const std::filesystem::path unpacked = folder / std::filesystem::path(entry.name).filename();
+                if (zip->extract(entry.name, unpacked)) {
+                    source = unpacked;
                 }
+                break;
             }
         }
         if (token.stop_requested()) {
@@ -190,6 +263,8 @@ namespace Updater {
             return out;
         }
         if (source.empty()) {
+            std::filesystem::remove(archive, ec);
+            std::filesystem::remove_all(folder, ec);
             out.error = "更新包中没有可执行文件";
             return out;
         }
@@ -197,6 +272,8 @@ namespace Updater {
                 target.parent_path() / (target.filename().string() + ".update-" + std::to_string(stamp));
         std::filesystem::copy_file(source, replacement, std::filesystem::copy_options::overwrite_existing, ec);
         if (ec) {
+            std::filesystem::remove(archive, ec);
+            std::filesystem::remove_all(folder, ec);
             out.error = "无法解压更新文件";
             return out;
         }
@@ -204,6 +281,8 @@ namespace Updater {
         std::filesystem::permissions(replacement, std::filesystem::status(target).permissions(), ec);
         if (ec) {
             std::filesystem::remove(replacement, ec);
+            std::filesystem::remove(archive, ec);
+            std::filesystem::remove_all(folder, ec);
             out.error = "无法设置更新文件权限";
             return out;
         }

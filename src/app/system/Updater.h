@@ -8,6 +8,9 @@
 
 namespace Updater {
 
+    bool useGitHubCliCredentials();
+    void setUseGitHubCliCredentials(bool enabled);
+
     struct CheckResult {
         bool newer = false;
         std::string headSha;
