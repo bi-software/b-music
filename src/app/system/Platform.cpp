@@ -273,10 +273,49 @@ namespace Platform {
 
     std::optional<std::string> commandOutput(const std::string& command) {
 #ifdef _WIN32
-        FILE* pipe = _popen(command.c_str(), "r");
+        SECURITY_ATTRIBUTES security{};
+        security.nLength = sizeof(security);
+        security.bInheritHandle = TRUE;
+        HANDLE readPipe = nullptr;
+        HANDLE writePipe = nullptr;
+        if (!CreatePipe(&readPipe, &writePipe, &security, 0)) {
+            return std::nullopt;
+        }
+        SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+        STARTUPINFOA startup{};
+        startup.cb = sizeof(startup);
+        startup.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
+        startup.wShowWindow = SW_HIDE;
+        startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        startup.hStdOutput = writePipe;
+        startup.hStdError = writePipe;
+        PROCESS_INFORMATION process{};
+        std::string line = "cmd.exe /D /S /C \"" + command + "\"";
+        BOOL created = CreateProcessA(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr,
+                                      &startup, &process);
+        CloseHandle(writePipe);
+        if (!created) {
+            CloseHandle(readPipe);
+            return std::nullopt;
+        }
+        std::string output;
+        char buffer[4096];
+        DWORD length = 0;
+        while (ReadFile(readPipe, buffer, sizeof(buffer), &length, nullptr) && length > 0) {
+            output.append(buffer, length);
+        }
+        CloseHandle(readPipe);
+        WaitForSingleObject(process.hProcess, INFINITE);
+        DWORD status = 1;
+        GetExitCodeProcess(process.hProcess, &status);
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+        if (status != 0) {
+            return std::nullopt;
+        }
+        return output;
 #else
         FILE* pipe = popen(command.c_str(), "r");
-#endif
         if (pipe == nullptr) {
             return std::nullopt;
         }
@@ -285,15 +324,12 @@ namespace Platform {
         while (std::fgets(buffer, sizeof(buffer), pipe) != nullptr) {
             output += buffer;
         }
-#ifdef _WIN32
-        int status = _pclose(pipe);
-#else
         int status = pclose(pipe);
-#endif
         if (status != 0) {
             return std::nullopt;
         }
         return output;
+#endif
     }
 
     bool launchUpdate(const std::filesystem::path& target, const std::filesystem::path& replacement) {

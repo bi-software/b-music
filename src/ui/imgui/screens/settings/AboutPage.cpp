@@ -81,12 +81,24 @@ namespace AboutPage {
             tagline(textX, titleY + 26.0f, blocked);
         }
 
-        void versionRow(float y) {
+        void checkUpdate();
+
+        void versionRow(float y, bool blocked) {
             Page::label("版本", y);
             std::string version = About::versionLabel();
-            float w = UiFont::width(version, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
-            UiRender::textY(version, Page::controlRight() - w, y, Page::ROW_H, UiTheme::textSecondary(), UiFont::MEDIUM,
-                            UiWidgets::TEXT_CONTROL);
+            const bool busy = updateState == UpdateState::Checking || updateState == UpdateState::Installing;
+            const std::string text = updateState == UpdateState::Installing ? "正在更新"
+                    : updateState == UpdateState::Checking                  ? "检查中"
+                                                                            : "检查更新";
+            const float buttonWidth = Page::buttonWidth(text, Icon::REFRESH);
+            const float buttonX = Page::controlRight() - buttonWidth;
+            const float versionWidth = UiFont::width(version, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
+            UiRender::textY(version, buttonX - 10.0f - versionWidth, y, Page::ROW_H, UiTheme::textSecondary(),
+                            UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
+            if (Page::button("settings#about#update", text, buttonX, y + (Page::ROW_H - Page::FIELD_H) * 0.5f,
+                             buttonWidth, false, blocked || busy, Icon::REFRESH, Page::FIELD_H, busy)) {
+                checkUpdate();
+            }
         }
 
         void startInstall(std::int64_t runId) {
@@ -150,19 +162,6 @@ namespace AboutPage {
                     });
         }
 
-        void updateRow(float y, bool blocked) {
-            Page::label("检查更新", y);
-            const bool busy = updateState == UpdateState::Checking || updateState == UpdateState::Installing;
-            const std::string text = updateState == UpdateState::Installing ? "正在更新"
-                    : updateState == UpdateState::Checking                  ? "检查中"
-                                                                            : "检查更新";
-            const float width = Page::buttonWidth(text, Icon::REFRESH);
-            if (Page::button("settings#about#update", text, Page::controlRight() - width, y + Page::FIELD_Y, width,
-                             false, blocked || busy, Icon::REFRESH, Page::FIELD_H, busy)) {
-                checkUpdate();
-            }
-        }
-
         void linkRows(const char* prefix, const Link* links, int count, float y, bool blocked, int above) {
             float x = Page::columnLeft();
             float width = Page::columnWidth();
@@ -205,7 +204,7 @@ namespace AboutPage {
         if (updateState == UpdateState::Checking || updateState == UpdateState::Installing) {
             UiState::keepAnimating();
         }
-        constexpr int PROJECT_ROWS = PROJECT_COUNT + 2;
+        constexpr int PROJECT_ROWS = PROJECT_COUNT + 1;
         constexpr float PROJECT_H = Page::CAPTION_H + (float) PROJECT_ROWS * Page::ROW_H;
         constexpr float CONTENT_H = HERO_H + PROJECT_H + 2.0f * Page::CAPTION_H +
                 (float) (THANKS_COUNT + CREDIT_COUNT) * Page::ROW_H + 3.0f * Page::GAP;
@@ -223,9 +222,8 @@ namespace AboutPage {
             float rowY = y + Page::CAPTION_H;
             Page::caption("项目", y);
             Page::card(rowY, PROJECT_ROWS);
-            versionRow(rowY);
-            updateRow(rowY + Page::ROW_H, blocked);
-            linkRows("settings#project#", About::PROJECT, PROJECT_COUNT, rowY + 2.0f * Page::ROW_H, blocked, 2);
+            versionRow(rowY, blocked);
+            linkRows("settings#project#", About::PROJECT, PROJECT_COUNT, rowY + Page::ROW_H, blocked, 1);
         }
         y += PROJECT_H + Page::GAP;
         y = linkCard("鸣谢", "settings#thanks#", About::THANKS, THANKS_COUNT, y, blocked);
