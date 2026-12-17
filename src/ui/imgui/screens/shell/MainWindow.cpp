@@ -80,6 +80,7 @@
 namespace MainWindow {
 
     bool closeRequested = false;
+    bool quitRequested = false;
     bool minimizeRequested = false;
     bool maximizeRequested = false;
     float cornerRadius = 0.0f;
@@ -359,8 +360,8 @@ namespace MainWindow {
             std::vector<Item> created = playlistItems(Library::created());
             created.push_back({"nav#create", Icon::PLUS, "新建歌单", ACTION_CREATE, ""});
             all.push_back({CREATED_GROUP, "我创建的歌单", true, &createdFolded, std::move(created)});
-            all.push_back(
-                    {"sidebar#subscribed", "我收藏的歌单", true, &subscribedFolded, playlistItems(Library::subscribed())});
+            all.push_back({"sidebar#subscribed", "我收藏的歌单", true, &subscribedFolded,
+                           playlistItems(Library::subscribed())});
             return all;
         }
 

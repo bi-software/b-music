@@ -641,7 +641,7 @@ namespace ImGuiApp {
             }
             if (MainWindow::closeRequested) {
                 MainWindow::closeRequested = false;
-                if (stowed()) {
+                if (!MainWindow::quitRequested && stowed()) {
                     stow();
                 } else {
                     window.close();

@@ -1,7 +1,10 @@
 #include "ui/imgui/screens/settings/AboutPage.h"
 #include "app/system/About.h"
 #include "app/system/AppInfo.h"
+#include "app/system/AsyncTasks.h"
+#include "app/system/Notices.h"
 #include "app/system/Platform.h"
+#include "app/system/Updater.h"
 #include "ui/imgui/panel/Icon.h"
 #include "ui/imgui/panel/NewUi.h"
 #include "ui/imgui/panel/UiCommon.h"
@@ -27,6 +30,11 @@ namespace AboutPage {
         constexpr int PROJECT_COUNT = (int) std::size(About::PROJECT);
         constexpr int THANKS_COUNT = (int) std::size(About::THANKS);
         constexpr int CREDIT_COUNT = (int) std::size(About::CREDITS);
+
+        enum class UpdateState { Idle, Checking, Ready, Installing };
+
+        AsyncTasks updateTasks;
+        UpdateState updateState = UpdateState::Idle;
 
         constexpr float HERO_H = 72.0f;
         constexpr float LOGO = 32.0f;
@@ -81,6 +89,80 @@ namespace AboutPage {
                             UiWidgets::TEXT_CONTROL);
         }
 
+        void startInstall(std::int64_t runId) {
+            if (updateState == UpdateState::Installing) {
+                return;
+            }
+            updateState = UpdateState::Installing;
+            updateTasks.run(
+                    [runId](std::stop_token token) -> AsyncTasks::Continuation {
+                        Updater::InstallResult result =
+                                Updater::install(runId, token, [token](std::uint64_t, std::uint64_t) {
+                                    return !token.stop_requested();
+                                });
+                        return [result] {
+                            if (!result.started) {
+                                updateState = UpdateState::Ready;
+                                Notices::add(Notices::Kind::Failed, "更新失败：" + result.error, 5000);
+                                return;
+                            }
+                            Notices::add(Notices::Kind::Done, "更新已下载，正在重启", 3000);
+                            MainWindow::quitRequested = true;
+                            MainWindow::closeRequested = true;
+                        };
+                    },
+                    [](const std::string& error) -> AsyncTasks::Continuation {
+                        return [error] {
+                            updateState = UpdateState::Ready;
+                            Notices::add(Notices::Kind::Failed, "更新失败：" + error, 5000);
+                        };
+                    });
+        }
+
+        void checkUpdate() {
+            if (updateState == UpdateState::Checking || updateState == UpdateState::Installing) {
+                return;
+            }
+            updateState = UpdateState::Checking;
+            updateTasks.run(
+                    [](std::stop_token token) -> AsyncTasks::Continuation {
+                        Updater::CheckResult result = Updater::check(token);
+                        return [result] {
+                            if (!result.error.empty()) {
+                                updateState = UpdateState::Idle;
+                                Notices::add(Notices::Kind::Failed, "检查更新失败：" + result.error, 5000);
+                            } else if (!result.newer) {
+                                updateState = UpdateState::Idle;
+                                Notices::add(Notices::Kind::Done, "当前已经是最新版本", 3000);
+                            } else {
+                                updateState = UpdateState::Ready;
+                                Notices::offer(
+                                        Notices::Kind::Info, "发现新版本", "更新", "稍后",
+                                        [runId = result.runId] { startInstall(runId); }, 10000);
+                            }
+                        };
+                    },
+                    [](const std::string& error) -> AsyncTasks::Continuation {
+                        return [error] {
+                            updateState = UpdateState::Idle;
+                            Notices::add(Notices::Kind::Failed, "检查更新失败：" + error, 5000);
+                        };
+                    });
+        }
+
+        void updateRow(float y, bool blocked) {
+            Page::label("检查更新", y);
+            const bool busy = updateState == UpdateState::Checking || updateState == UpdateState::Installing;
+            const std::string text = updateState == UpdateState::Installing ? "正在更新"
+                    : updateState == UpdateState::Checking                  ? "检查中"
+                                                                            : "检查更新";
+            const float width = Page::buttonWidth(text, Icon::REFRESH);
+            if (Page::button("settings#about#update", text, Page::controlRight() - width, y + Page::FIELD_Y, width,
+                             false, blocked || busy, Icon::REFRESH, Page::FIELD_H, busy)) {
+                checkUpdate();
+            }
+        }
+
         void linkRows(const char* prefix, const Link* links, int count, float y, bool blocked, int above) {
             float x = Page::columnLeft();
             float width = Page::columnWidth();
@@ -119,7 +201,11 @@ namespace AboutPage {
     }
 
     void draw(bool covered) {
-        constexpr int PROJECT_ROWS = PROJECT_COUNT + 1;
+        updateTasks.poll();
+        if (updateState == UpdateState::Checking || updateState == UpdateState::Installing) {
+            UiState::keepAnimating();
+        }
+        constexpr int PROJECT_ROWS = PROJECT_COUNT + 2;
         constexpr float PROJECT_H = Page::CAPTION_H + (float) PROJECT_ROWS * Page::ROW_H;
         constexpr float CONTENT_H = HERO_H + PROJECT_H + 2.0f * Page::CAPTION_H +
                 (float) (THANKS_COUNT + CREDIT_COUNT) * Page::ROW_H + 3.0f * Page::GAP;
@@ -138,7 +224,8 @@ namespace AboutPage {
             Page::caption("项目", y);
             Page::card(rowY, PROJECT_ROWS);
             versionRow(rowY);
-            linkRows("settings#project#", About::PROJECT, PROJECT_COUNT, rowY + Page::ROW_H, blocked, 1);
+            updateRow(rowY + Page::ROW_H, blocked);
+            linkRows("settings#project#", About::PROJECT, PROJECT_COUNT, rowY + 2.0f * Page::ROW_H, blocked, 2);
         }
         y += PROJECT_H + Page::GAP;
         y = linkCard("鸣谢", "settings#thanks#", About::THANKS, THANKS_COUNT, y, blocked);
