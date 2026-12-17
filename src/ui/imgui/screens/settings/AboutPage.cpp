@@ -101,15 +101,15 @@ namespace AboutPage {
             }
         }
 
-        void startInstall(std::int64_t runId, std::string branch) {
+        void startInstall(std::int64_t runId) {
             if (updateState == UpdateState::Installing) {
                 return;
             }
             updateState = UpdateState::Installing;
             updateTasks.run(
-                    [runId, branch = std::move(branch)](std::stop_token token) -> AsyncTasks::Continuation {
+                    [runId](std::stop_token token) -> AsyncTasks::Continuation {
                         Updater::InstallResult result =
-                                Updater::install(runId, branch, token, [token](std::uint64_t, std::uint64_t) {
+                                Updater::install(runId, token, [token](std::uint64_t, std::uint64_t) {
                                     return !token.stop_requested();
                                 });
                         return [result] {
@@ -150,8 +150,7 @@ namespace AboutPage {
                                 updateState = UpdateState::Ready;
                                 Notices::offer(
                                         Notices::Kind::Info, "发现新版本", "更新", "稍后",
-                                        [runId = result.runId, branch = result.branch] { startInstall(runId, branch); },
-                                        10000);
+                                        [runId = result.runId] { startInstall(runId); }, 10000);
                             }
                         };
                     },
