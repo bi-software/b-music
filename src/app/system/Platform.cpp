@@ -2,6 +2,10 @@
 
 #include <cstdlib>
 #include <string>
+#include <system_error>
+#include <thread>
+#include <chrono>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -14,6 +18,10 @@
 #else
 #include <spawn.h>
 #include <sys/wait.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 extern char** environ;
 #endif
 
@@ -39,6 +47,7 @@ namespace Platform {
             }
         }
 #endif
+
     }
 
 #ifdef _WIN32
@@ -279,6 +288,102 @@ namespace Platform {
             server = "http://" + server;
         }
         return server;
+    }
+
+    std::filesystem::path executablePath() {
+#ifdef _WIN32
+        std::vector<wchar_t> buffer(512);
+        for (;;) {
+            DWORD length = GetModuleFileNameW(nullptr, buffer.data(), (DWORD) buffer.size());
+            if (length == 0) {
+                return std::filesystem::path();
+            }
+            if (length + 1 < buffer.size()) {
+                return std::filesystem::path(std::wstring(buffer.data(), length));
+            }
+            buffer.resize(buffer.size() * 2);
+        }
+#else
+#ifdef __APPLE__
+        uint32_t size = 0;
+        _NSGetExecutablePath(nullptr, &size);
+        std::vector<char> buffer(size);
+        if (_NSGetExecutablePath(buffer.data(), &size) != 0) {
+            return std::filesystem::path();
+        }
+        return std::filesystem::weakly_canonical(std::filesystem::path(buffer.data()));
+#else
+        std::vector<char> buffer(512);
+        for (;;) {
+            ssize_t length = readlink("/proc/self/exe", buffer.data(), buffer.size() - 1);
+            if (length < 0) {
+                return std::filesystem::path();
+            }
+            if ((size_t) length < buffer.size() - 1) {
+                buffer[(size_t) length] = '\0';
+                return std::filesystem::path(buffer.data());
+            }
+            buffer.resize(buffer.size() * 2);
+        }
+#endif
+#endif
+    }
+
+    bool launchUpdate(const std::filesystem::path& target, const std::filesystem::path& replacement) {
+        const std::filesystem::path helper = executablePath();
+        if (helper.empty()) {
+            return false;
+        }
+#ifdef _WIN32
+        std::wstring command = L"\"" + helper.wstring() + L"\" --b-music-apply-update \"" + target.wstring() +
+                L"\" \"" + replacement.wstring() + L"\"";
+        std::vector<wchar_t> line(command.begin(), command.end());
+        line.push_back(L'\0');
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process{};
+        BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
+                                 &startup, &process);
+        if (!ok) {
+            return false;
+        }
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+        return true;
+#else
+        pid_t pid = fork();
+        if (pid < 0) {
+            return false;
+        }
+        if (pid == 0) {
+            execl(helper.c_str(), helper.c_str(), "--b-music-apply-update", target.c_str(), replacement.c_str(),
+                  (char*) nullptr);
+            _exit(127);
+        }
+        return true;
+#endif
+    }
+
+    bool applyUpdate(const std::filesystem::path& target, const std::filesystem::path& replacement) {
+#ifdef _WIN32
+        for (int attempt = 0; attempt < 120; attempt++) {
+            if (MoveFileExW(replacement.wstring().c_str(), target.wstring().c_str(),
+                            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                ShellExecuteW(nullptr, L"open", target.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        }
+        return false;
+#else
+        std::error_code ec;
+        std::filesystem::rename(replacement, target, ec);
+        if (ec) {
+            return false;
+        }
+        execl(target.c_str(), target.c_str(), (char*) nullptr);
+        return false;
+#endif
     }
 
     void open(const std::filesystem::path& path) {

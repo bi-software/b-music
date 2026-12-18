@@ -15,6 +15,7 @@ namespace MainWindow {
     constexpr float SIDEBAR_WIDTH = 188.0f;
 
     extern bool closeRequested;
+    extern bool quitRequested;
     extern bool minimizeRequested;
     extern bool maximizeRequested;
     extern float cornerRadius;

@@ -81,6 +81,7 @@
 namespace MainWindow {
 
     bool closeRequested = false;
+    bool quitRequested = false;
     bool minimizeRequested = false;
     bool maximizeRequested = false;
     float cornerRadius = 0.0f;
