@@ -8,6 +8,7 @@
 #include "app/system/Paths.h"
 #include "app/system/Platform.h"
 #include "app/system/ProxyHttp.h"
+#include "app/system/Updates.h"
 #include "ui/imgui/panel/Icon.h"
 #include "ui/imgui/panel/NewUi.h"
 #include "ui/imgui/panel/UiCommon.h"
@@ -844,6 +845,10 @@ namespace SettingsScreen {
             toggle(
                     "settings#systemProxy", [] { return ProxyHttp::enabled(); },
                     [](bool on) { ProxyHttp::setEnabled(on); }, y, blocked);
+            y += Page::ROW_H;
+
+            Page::label("自动检查更新", y);
+            toggle("settings#autoCheckUpdates", Updates::automatic, Updates::setAutomatic, y, blocked);
         }
 
         void dataRows(float y, bool blocked) {
@@ -866,7 +871,7 @@ namespace SettingsScreen {
         }
 
         void generalSection(bool covered) {
-            std::vector<Group> groups = {{"声音和网络", 2, appRows}, {"数据", 1, dataRows}};
+            std::vector<Group> groups = {{"声音和网络", 3, appRows}, {"数据", 1, dataRows}};
             if (Appearance::traySupported()) {
                 groups.insert(groups.begin(), {"窗口", 1, closeRows});
             }

@@ -10,6 +10,7 @@
 #include "app/player/MvPlayer.h"
 #include "app/player/Player.h"
 #include "app/system/ProxyHttp.h"
+#include "app/system/Updates.h"
 
 namespace Services {
 
@@ -19,6 +20,7 @@ namespace Services {
         Account::start();
         Player::start();
         Downloads::start();
+        Updates::start();
     }
 
     void poll() {
@@ -31,9 +33,11 @@ namespace Services {
         Downloads::poll();
         LocalMusic::poll();
         Recognizer::poll();
+        Updates::poll();
     }
 
     void stop() {
+        Updates::stop();
         Recognizer::stop();
         LocalMusic::stop();
         Downloads::stop();

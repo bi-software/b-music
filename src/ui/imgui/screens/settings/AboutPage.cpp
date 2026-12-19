@@ -2,6 +2,7 @@
 #include "app/system/About.h"
 #include "app/system/AppInfo.h"
 #include "app/system/Platform.h"
+#include "app/system/Updates.h"
 #include "ui/imgui/panel/Icon.h"
 #include "ui/imgui/panel/NewUi.h"
 #include "ui/imgui/panel/UiCommon.h"
@@ -81,6 +82,42 @@ namespace AboutPage {
                             UiWidgets::TEXT_CONTROL);
         }
 
+        void updateRow(float y, bool blocked) {
+            using Updates::Status;
+            Page::label("软件更新", y);
+            const auto& result = Updates::result();
+            bool available = result.status == Status::Available;
+            int glyph = available ? Icon::EXTERNAL : Icon::REFRESH;
+            std::string action = available ? "查看更新" : "检查更新";
+            float w = Page::buttonWidth(action, glyph);
+            float x = Page::controlRight() - w;
+            std::string note;
+            switch (result.status) {
+                case Status::Idle: break;
+                case Status::Checking: note = "正在检查…"; break;
+                case Status::Current: note = "暂无更新"; break;
+                case Status::Available: note = "发现新版本 " + result.version; break;
+                case Status::Unpublished: note = "暂无正式版"; break;
+                case Status::Failed: note = "检查失败"; break;
+            }
+            float right = x - 12.0f;
+            float left =
+                    Page::columnLeft() + 28.0f + UiFont::width("软件更新", UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
+            note = UiFont::fitEnd(note, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL, right - left);
+            float textW = UiFont::width(note, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
+            UiRender::textY(note, right - textW, y, Page::ROW_H,
+                            available ? UiTheme::accentText() : UiTheme::textMuted(), UiFont::MEDIUM,
+                            UiWidgets::TEXT_CONTROL);
+            if (Page::button("settings#checkUpdates", action, x, y + Page::FIELD_Y, w, available, blocked, glyph,
+                             Page::FIELD_H, result.status == Status::Checking)) {
+                if (available) {
+                    Updates::openRelease();
+                } else {
+                    Updates::check();
+                }
+            }
+        }
+
         void linkRows(const char* prefix, const Link* links, int count, float y, bool blocked, int above) {
             float x = Page::columnLeft();
             float width = Page::columnWidth();
@@ -119,7 +156,7 @@ namespace AboutPage {
     }
 
     void draw(bool covered) {
-        constexpr int PROJECT_ROWS = PROJECT_COUNT + 1;
+        constexpr int PROJECT_ROWS = PROJECT_COUNT + 2;
         constexpr float PROJECT_H = Page::CAPTION_H + (float) PROJECT_ROWS * Page::ROW_H;
         constexpr float CONTENT_H = HERO_H + PROJECT_H + 2.0f * Page::CAPTION_H +
                 (float) (THANKS_COUNT + CREDIT_COUNT) * Page::ROW_H + 3.0f * Page::GAP;
@@ -138,7 +175,8 @@ namespace AboutPage {
             Page::caption("项目", y);
             Page::card(rowY, PROJECT_ROWS);
             versionRow(rowY);
-            linkRows("settings#project#", About::PROJECT, PROJECT_COUNT, rowY + Page::ROW_H, blocked, 1);
+            updateRow(rowY + Page::ROW_H, blocked);
+            linkRows("settings#project#", About::PROJECT, PROJECT_COUNT, rowY + 2.0f * Page::ROW_H, blocked, 2);
         }
         y += PROJECT_H + Page::GAP;
         y = linkCard("鸣谢", "settings#thanks#", About::THANKS, THANKS_COUNT, y, blocked);
