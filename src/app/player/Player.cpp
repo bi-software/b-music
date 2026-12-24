@@ -1,6 +1,7 @@
 #include "app/player/Player.h"
 #include "app/music/MusicApi.h"
 #include "app/player/AudioOutput.h"
+#include "app/player/EqPresets.h"
 #include "app/player/HttpStream.h"
 #include "app/player/MediaControls.h"
 #include "app/player/MediaSession.h"
@@ -1888,6 +1889,7 @@ namespace Player {
     }
 
     void start() {
+        EqPresets::restore();
         const nlohmann::json& data = Config::data();
         volumeLevel = std::clamp(data.value("volume", 0.8f), 0.0f, 1.0f);
         mute = data.value("muted", false);

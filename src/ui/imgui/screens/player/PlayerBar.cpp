@@ -12,6 +12,8 @@
 #include "ui/imgui/screens/music/MusicMenus.h"
 #include "ui/imgui/screens/music/MusicRows.h"
 #include "ui/imgui/screens/player/PlayerTools.h"
+#include "app/player/EqPresets.h"
+#include "ui/imgui/screens/settings/EqualizerDialog.h"
 #include "ui/imgui/screens/player/QueuePanel.h"
 #include "ui/imgui/screens/player/TogetherPanel.h"
 #include "ui/imgui/screens/settings/SettingsScreen.h"
@@ -445,10 +447,19 @@ namespace PlayerBar {
             }
         }
 
-        float volumeButton(float end, float cy, bool blocked) {
-            float volumeX = end - HIT * 0.5f;
-            drawVolumeButton(volumeX, cy, blocked);
-            return volumeX;
+        std::string eqHint() {
+            const auto& lib = EqPresets::library();
+            if (!lib.current.enabled) return "均衡器 (EQ) · 已关闭";
+            return "均衡器 (EQ) · " + (lib.selected.empty() ? std::string("手动调节") : lib.selected);
+        }
+
+        void drawEqualizerButton(float x, float cy, bool blocked) {
+            bool enabled = EqPresets::library().current.enabled;
+            if (MusicRows::shapeButton("player#eq", (int) SvgIcon::Shape::Equalizer, eqHint(), x, cy, ICON_SIZE,
+                                       enabled ? UiTheme::accent() : UiTheme::textMuted(),
+                                       enabled ? UiTheme::accentHover() : UiTheme::textPrimary(), blocked)) {
+                EqualizerDialog::open();
+            }
         }
 
         void idle(float x, float w, float y, float cy) {
@@ -460,7 +471,13 @@ namespace PlayerBar {
             SvgIcon::morph(1.0f, cx, cy, PLAY_SIZE * 1.15f, ink);
             SvgIcon::draw(SvgIcon::Shape::Next, cx + STEP, cy, ICON_SIZE * 1.15f, ink);
             SvgIcon::draw(SvgIcon::Shape::ListMusic, cx + STEP * 2.0f, cy, ICON_SIZE * 1.15f, ink);
-            volumeButton(x + w - PAD - 6.0f, cy, false);
+            float volumeX = x + w - PAD - 6.0f - HIT * 0.5f;
+            drawVolumeButton(volumeX, cy, false);
+            for (const auto& entry : PlayerTools::entries()) {
+                if (entry.tool == PlayerTools::Tool::Equalizer && entry.place != PlayerTools::Place::Hidden) {
+                    drawEqualizerButton(volumeX - HIT - 6.0f, cy, false);
+                }
+            }
             UiRender::rect(x, y, w, LINE, UiTheme::overlay(22));
         }
 
@@ -469,7 +486,7 @@ namespace PlayerBar {
         using Tool = PlayerTools::Tool;
         using Place = PlayerTools::Place;
 
-        constexpr Tool PRIORITY[] = {Tool::Like,  Tool::Comment,       Tool::Volume,   Tool::Quality,
+        constexpr Tool PRIORITY[] = {Tool::Volume, Tool::Equalizer, Tool::Like, Tool::Comment, Tool::Quality,
                                      Tool::Speed, Tool::DesktopLyrics, Tool::Together, Tool::Dislike};
 
         struct RectBox {
@@ -583,6 +600,7 @@ namespace PlayerBar {
         void drawInlineTool(Tool tool, const MusicSearch::Song& song, float x, float cy, bool blocked) {
             switch (tool) {
                 case Tool::Volume: drawVolumeButton(x, cy, blocked); break;
+                case Tool::Equalizer: drawEqualizerButton(x, cy, blocked); break;
                 case Tool::Quality: {
                     std::string hint = qualityTooltip();
                     bool menuOpen = NewUi::menuOwner == QUALITY_MENU;
@@ -718,6 +736,7 @@ namespace PlayerBar {
         std::string toolHint(Tool tool, const MusicSearch::Song& song) {
             switch (tool) {
                 case Tool::Volume: return VolumeControl::hint();
+                case Tool::Equalizer: return eqHint();
                 case Tool::Quality: return qualityTooltip();
                 case Tool::Speed: return "倍速播放";
                 case Tool::Together: return Together::active() ? "一起听中" : "一起听";
@@ -732,6 +751,7 @@ namespace PlayerBar {
         bool toolActive(Tool tool) {
             switch (tool) {
                 case Tool::Volume: return VolumePopup::isOpen();
+                case Tool::Equalizer: return EqPresets::library().current.enabled;
                 case Tool::Quality: return NewUi::menuOwner == QUALITY_MENU;
                 case Tool::Speed: return NewUi::menuOwner == SPEED_MENU;
                 case Tool::Together: return Together::active() || TogetherPanel::isOpen();
@@ -751,6 +771,7 @@ namespace PlayerBar {
                 case Tool::Speed: id += "speed"; break;
                 case Tool::Quality: id += "quality"; break;
                 case Tool::Volume: id += "volume"; break;
+                case Tool::Equalizer: id += "eq"; break;
             }
             bool hovered = !blocked && NewUi::hit(cellX, cellY, cellW, cellH);
             float lit = UiState::motion(id + "#hover", hovered ? 1.0f : 0.0f, 20.0f);
@@ -796,6 +817,10 @@ namespace PlayerBar {
             UiSound::request(UiSound::TICK);
             switch (tool) {
                 case Tool::DesktopLyrics: DesktopLyrics::setEnabled(!DesktopLyrics::enabled()); break;
+                case Tool::Equalizer:
+                    closeOverflow();
+                    EqualizerDialog::open();
+                    break;
                 case Tool::Like:
                     if (!Account::signedIn()) {
                         closeOverflow();

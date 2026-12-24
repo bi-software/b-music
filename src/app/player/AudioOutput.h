@@ -5,6 +5,7 @@
 #include <vector>
 
 class MediaSession;
+namespace Equalizer { struct Settings; }
 
 namespace AudioOutput {
 
@@ -31,6 +32,7 @@ namespace AudioOutput {
     void setVolume(float volume);
     void setFade(bool enabled);
     void setBalance(bool enabled);
+    void setEqualizer(const Equalizer::Settings& settings);
     void setSpeed(double speed);
     double lag();
     void blend(std::shared_ptr<MediaSession> next, double startMs, Shape outgoing, Shape incoming);

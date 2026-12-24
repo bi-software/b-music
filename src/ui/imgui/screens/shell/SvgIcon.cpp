@@ -98,6 +98,9 @@ namespace SvgIcon {
                 case Shape::VolumeMute:
                     body = R"(<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="m16.5 14.5 5-5"/><path d="m16.5 9.5 5 5"/>)";
                     break;
+                case Shape::Equalizer:
+                    body = R"(<path d="M5 3v10m0 4v4M12 3v4m0 4v10M19 3v8m0 4v6"/><circle cx="5" cy="15" r="2"/><circle cx="12" cy="9" r="2"/><circle cx="19" cy="13" r="2"/>)";
+                    break;
                 case Shape::Quality:
                     body = R"(<path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/>)";
                     break;

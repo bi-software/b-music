@@ -13,7 +13,7 @@ namespace PlayerTools {
     namespace {
         constexpr const char* KEY = "playerTools";
         constexpr const char* IDS[COUNT] = {"dislike",  "like",  "comment", "desktopLyrics",
-                                            "together", "speed", "quality", "volume"};
+                                            "together", "speed", "quality", "equalizer", "volume"};
         constexpr const char* PLACES[] = {"bar", "fold", "hidden"};
 
         std::vector<Entry> list;
@@ -63,6 +63,10 @@ namespace PlayerTools {
             }
             for (int i = 0; i < COUNT; i++) {
                 if (locate((Tool) i) != list.end()) {
+                    continue;
+                }
+                if ((Tool) i == Tool::Equalizer && locate(Tool::Volume) != list.end()) {
+                    list.insert(locate(Tool::Volume), {Tool::Equalizer, Place::Bar});
                     continue;
                 }
                 auto at = list.begin();
@@ -141,6 +145,7 @@ namespace PlayerTools {
             case Tool::Together: return "一起听";
             case Tool::Speed: return "倍速播放";
             case Tool::Quality: return "音质";
+            case Tool::Equalizer: return "均衡器 (EQ)";
             case Tool::Volume: return "音量";
         }
         return "";
@@ -155,6 +160,7 @@ namespace PlayerTools {
             case Tool::Together: return (int) SvgIcon::Shape::Headphones;
             case Tool::Speed: return (int) SvgIcon::Shape::Gauge;
             case Tool::Quality: return (int) SvgIcon::Shape::Quality;
+            case Tool::Equalizer: return (int) SvgIcon::Shape::Equalizer;
             case Tool::Volume: return (int) SvgIcon::Shape::VolumeHigh;
         }
         return (int) SvgIcon::Shape::Heart;

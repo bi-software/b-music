@@ -5,10 +5,10 @@
 
 namespace PlayerTools {
 
-    enum class Tool { Dislike, Like, Comment, DesktopLyrics, Together, Speed, Quality, Volume };
+    enum class Tool { Dislike, Like, Comment, DesktopLyrics, Together, Speed, Quality, Equalizer, Volume };
     enum class Place { Bar, Fold, Hidden };
 
-    constexpr int COUNT = 8;
+    constexpr int COUNT = 9;
 
     struct Entry {
         Tool tool = Tool::Like;
