@@ -87,6 +87,12 @@ struct UserInfo {
   bool followed = false;
 };
 
+struct UserListPage {
+  std::vector<UserInfo> users;
+  std::int64_t last_time = 0;
+  bool more = false;
+};
+
 struct UserProfileUpdate {
   std::string nickname;
   std::string signature;

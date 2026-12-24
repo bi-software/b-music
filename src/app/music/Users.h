@@ -49,6 +49,7 @@ namespace Users {
 
     struct People {
         std::vector<MusicSearch::User> items;
+        std::int64_t lastTime = 0;
         int offset = 0;
         bool more = true;
         bool loading = false;

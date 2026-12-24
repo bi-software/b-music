@@ -317,8 +317,8 @@ public:
                      int img_size = 300, int img_x = 0, int img_y = 0);
   Result<std::vector<UserInfo>>
   get_user_follows(std::int64_t uid, int limit = 30, int offset = 0);
-  Result<std::vector<UserInfo>>
-  get_user_followers(std::int64_t uid, int limit = 30, int offset = 0);
+  Result<UserListPage> get_user_followers(std::int64_t uid, int limit = 30,
+                                          std::int64_t time = 0);
   Result<bool> follow_user(std::int64_t uid, bool follow = true);
   Result<std::vector<PlayRecordItem>>
   get_user_play_record(std::int64_t uid, bool week_only = true);

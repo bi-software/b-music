@@ -110,12 +110,17 @@ namespace Users {
             list.problem.clear();
             int offset = list.offset;
             int serial = generation;
-            MusicApi::request<std::vector<b_music_base_ncm::UserInfo>>(
-                    [id, offset, fansList](MusicApi::Client& client) {
-                        return fansList ? client.get_user_followers(id, PEOPLE_PAGE, offset)
-                                        : client.get_user_follows(id, PEOPLE_PAGE, offset);
+            using Page = b_music_base_ncm::UserListPage;
+            MusicApi::request<Page>(
+                    [id, offset, fansList, time = list.lastTime](MusicApi::Client& client) -> MusicApi::Result<Page> {
+                        if (fansList) {
+                            return client.get_user_followers(id, PEOPLE_PAGE, time);
+                        }
+                        BMN_TRY_ASSIGN(auto users, client.get_user_follows(id, PEOPLE_PAGE, offset));
+                        bool more = users.size() >= PEOPLE_PAGE;
+                        return Page{std::move(users), 0, more};
                     },
-                    [id, offset, serial, fansList](MusicApi::Result<std::vector<b_music_base_ncm::UserInfo>> result) {
+                    [id, offset, serial, fansList](MusicApi::Result<Page> result) {
                         auto& lists = fansList ? fanLists : followLists;
                         auto found = serial == generation ? lists.find(id) : lists.end();
                         if (found == lists.end() || found->second.offset != offset) {
@@ -127,11 +132,12 @@ namespace Users {
                             list.problem = MusicApi::describe(result.error());
                             return;
                         }
-                        for (const b_music_base_ncm::UserInfo& user : *result) {
+                        for (const auto& user : result->users) {
                             list.items.push_back({user.user_id, user.nickname, user.avatar_url, user.signature});
                         }
-                        list.offset = offset + (int) result->size();
-                        list.more = (int) result->size() >= PEOPLE_PAGE;
+                        list.offset = offset + (int) result->users.size();
+                        list.lastTime = result->last_time;
+                        list.more = result->more;
                     });
         }
     }
