@@ -1561,13 +1561,13 @@ CloudMusicClient::get_user_follows(std::int64_t uid, int limit, int offset) {
   return out;
 }
 
-Result<std::vector<UserInfo>>
-CloudMusicClient::get_user_followers(std::int64_t uid, int limit, int offset) {
+Result<UserListPage> CloudMusicClient::get_user_followers(std::int64_t uid,
+                                                          int limit,
+                                                          std::int64_t time) {
   nlohmann::json data;
   data["userId"] = uid;
-  data["time"] = 0;
+  data["lasttime"] = time;
   data["limit"] = limit;
-  data["offset"] = offset;
   data["getcounts"] = true;
 
   const auto opts =
@@ -1577,12 +1577,17 @@ CloudMusicClient::get_user_followers(std::int64_t uid, int limit, int offset) {
   BMN_TRY_ASSIGN(const auto doc,
                  parse_response_json(resp, "get_user_followers"));
 
-  std::vector<UserInfo> out;
-  if (doc.contains("followeds") && doc["followeds"].is_array()) {
-    for (const auto &u : doc["followeds"]) {
-      out.push_back(parse_user_info(u));
+  UserListPage out;
+  const auto users = doc.find("followeds");
+  if (users != doc.end() && users->is_array()) {
+    for (const auto &u : *users) {
+      out.users.push_back(parse_user_info(u));
+    }
+    if (!users->empty()) {
+      out.last_time = j_i64(users->back(), "time", 0);
     }
   }
+  out.more = j_bool(doc, "more", false);
   return out;
 }
 
