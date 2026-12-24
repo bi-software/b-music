@@ -59,7 +59,8 @@ namespace SvgIcon {
         Gauge,
         Crown,
         Download,
-        Check
+        Check,
+        Sort
     };
 
     constexpr float STROKE = 1.6f;

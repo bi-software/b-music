@@ -185,6 +185,9 @@ namespace SvgIcon {
                     body = R"(<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>)";
                     break;
                 case Shape::Check: body = R"(<path d="M20 6 9 17l-5-5"/>)"; break;
+                case Shape::Sort:
+                    body = R"(<path d="M3 6h9.5"/><path d="M3 12h6.5"/><path d="M3 18h3.5"/><path d="M17.5 5v14"/><path d="m14 15.5 3.5 3.5 3.5-3.5"/>)";
+                    break;
             }
             std::string fill = filled ? "#ffffff" : "none";
             return R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill=")" +
