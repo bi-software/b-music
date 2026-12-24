@@ -29,7 +29,8 @@ namespace UiFont {
     constexpr int SCROLL_NOTE = SCROLL_LYRIC + 1;
     constexpr int MOTION_LYRIC = SCROLL_LYRIC + 2;
     constexpr int MOTION_NOTE = SCROLL_LYRIC + 3;
-    constexpr int PREVIEW = SCROLL_LYRIC + 4;
+    constexpr int DESKTOP_LYRIC = SCROLL_LYRIC + 4;
+    constexpr int PREVIEW = SCROLL_LYRIC + 5;
     constexpr int FAMILY_COUNT = PREVIEW + 1;
 
     extern ImFont* baseFonts[FAMILY_COUNT];
@@ -54,6 +55,7 @@ namespace UiFont {
         float feather = 1.0f;
         float lit = 1.0f;
         float dim = 1.0f;
+        uint32_t dimColor = 0;
     };
 
     struct Fade {
@@ -95,8 +97,9 @@ namespace UiFont {
 
     constexpr int LYRIC_SCROLL = 0;
     constexpr int LYRIC_MOTION = 1;
-    constexpr int LYRIC_PREVIEW = 2;
-    constexpr int LYRIC_SLOTS = 3;
+    constexpr int LYRIC_DESKTOP = 2;
+    constexpr int LYRIC_PREVIEW = 3;
+    constexpr int LYRIC_SLOTS = 4;
 
     struct LyricFont {
         std::string file;
@@ -108,7 +111,7 @@ namespace UiFont {
 
     void requestLyricFont(int slot, const LyricFont& font);
     bool lyricFontLoaded(int slot);
-    unsigned lyricGeneration();
+    unsigned lyricGeneration(int slot);
     void setFlat(bool on);
 
     int roleFamily(int role);

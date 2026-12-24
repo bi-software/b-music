@@ -5,6 +5,7 @@
 #include "ui/imgui/panel/UiFont.h"
 #include "ui/imgui/panel/UiRender.h"
 #include "ui/imgui/screens/shell/SvgIcon.h"
+#include "ui/imgui/theme/ColorMath.h"
 
 #include "imgui.h"
 
@@ -32,11 +33,16 @@ namespace DesktopLyrics {
     namespace {
         constexpr int LINE_CHOICES[] = {1, 2, 3, 5};
         constexpr int DEFAULT_LINES = 5;
+        constexpr uint32_t DEFAULT_PLAYED_COLOR = 0xFFFFFFFFu;
+        constexpr uint32_t DEFAULT_UNPLAYED_COLOR = 0xFFB3B3B3u;
 
         int linesState = -1;
         int alignState = -1;
         int lockedState = -1;
         int yieldState = -1;
+        uint32_t playedColorState = 0;
+        uint32_t unplayedColorState = 0;
+        bool colorDirty = false;
 
         int readInt(const char* key, int fallback) {
             const nlohmann::json& doc = Config::data();
@@ -46,6 +52,28 @@ namespace DesktopLyrics {
 
         void writeValue(const char* key, int value) {
             Config::data()[key] = value;
+            Config::save();
+        }
+
+        uint32_t readColor(const char* key, uint32_t fallback) {
+            const nlohmann::json& doc = Config::data();
+            auto found = doc.find(key);
+            if (found != doc.end() && found->is_string()) {
+                uint32_t parsed = 0;
+                if (ColorMath::parse(found->get<std::string>(), parsed)) {
+                    return 0xFF000000u | parsed;
+                }
+            }
+            return fallback;
+        }
+
+        void writeColor(const char* key, uint32_t value, uint32_t fallback) {
+            uint32_t opaque = 0xFF000000u | value;
+            if (opaque == fallback) {
+                Config::data().erase(key);
+            } else {
+                Config::data()[key] = ColorMath::format(opaque);
+            }
             Config::save();
         }
     }
@@ -110,6 +138,48 @@ namespace DesktopLyrics {
         Config::save();
     }
 
+    uint32_t playedColor() {
+        if (playedColorState == 0) {
+            playedColorState = readColor("desktopLyricsPlayedColor", DEFAULT_PLAYED_COLOR);
+        }
+        return playedColorState;
+    }
+
+    void setPlayedColor(uint32_t argb) {
+        uint32_t next = 0xFF000000u | argb;
+        if (next == playedColor()) {
+            return;
+        }
+        playedColorState = next;
+        colorDirty = true;
+        writeColor("desktopLyricsPlayedColor", next, DEFAULT_PLAYED_COLOR);
+    }
+
+    uint32_t defaultPlayedColor() {
+        return DEFAULT_PLAYED_COLOR;
+    }
+
+    uint32_t unplayedColor() {
+        if (unplayedColorState == 0) {
+            unplayedColorState = readColor("desktopLyricsUnplayedColor", DEFAULT_UNPLAYED_COLOR);
+        }
+        return unplayedColorState;
+    }
+
+    void setUnplayedColor(uint32_t argb) {
+        uint32_t next = 0xFF000000u | argb;
+        if (next == unplayedColor()) {
+            return;
+        }
+        unplayedColorState = next;
+        colorDirty = true;
+        writeColor("desktopLyricsUnplayedColor", next, DEFAULT_UNPLAYED_COLOR);
+    }
+
+    uint32_t defaultUnplayedColor() {
+        return DEFAULT_UNPLAYED_COLOR;
+    }
+
 #if defined(_WIN32)
     namespace {
         constexpr int SIZES[] = {24, 28, 32, 36, 40, 44, 48};
@@ -152,8 +222,6 @@ namespace DesktopLyrics {
         constexpr float INNER_FADE = 0.72f;
         constexpr float MARGIN = 0.35f;
         constexpr float HOVER_DELAY = 0.3f;
-        constexpr float UNSUNG = 0.7f;
-        constexpr float EXTRA_TONE = 0.82f;
         constexpr float DOT_RADIUS = 0.15f;
         constexpr float DOT_SPACING = 2.9f;
         constexpr float PANEL_ALPHA = 100.0f;
@@ -228,6 +296,9 @@ namespace DesktopLyrics {
             std::int64_t song = -1;
             bool ready = false;
             unsigned revision = 0;
+            unsigned fonts = 0;
+            unsigned desktopFont = 0;
+            float scale = 0.0f;
             bool translation = false;
             bool romanization = false;
             bool swapOrder = false;
@@ -284,11 +355,18 @@ namespace DesktopLyrics {
         float stackedHeight = 0.0f;
         float clock = 0.0f;
 
-        uint32_t tint(float tone, float alpha) {
-            float value = silhouette ? 1.0f : std::clamp(tone, 0.0f, 1.0f);
-            int v = (int) std::lround(value * 255.0f);
+        uint32_t whiteAlpha(float alpha) {
             int a = (int) std::lround(std::clamp(alpha, 0.0f, 1.0f) * 255.0f);
-            return UiRender::color(v, v, v, a);
+            return UiRender::color(255, 255, 255, a);
+        }
+
+        uint32_t lyricColor(float mixPlayed, float alpha) {
+            if (silhouette) {
+                return whiteAlpha(alpha);
+            }
+            uint32_t mixed = UiRender::mix(unplayedColor(), playedColor(), mixPlayed);
+            int a = (int) std::lround(std::clamp(alpha, 0.0f, 1.0f) * 255.0f);
+            return ((uint32_t) a << 24) | (mixed & 0x00FFFFFFu);
         }
 
         float smooth(float t) {
@@ -466,8 +544,8 @@ namespace DesktopLyrics {
 
         void measure(std::vector<Token>& tokens, float size) {
             for (Token& token : tokens) {
-                token.width = UiFont::width(token.text, UiFont::STRONG, size);
-                token.fit = UiFont::width(trimmedRight(token.text), UiFont::STRONG, size);
+                token.width = UiFont::width(token.text, UiFont::DESKTOP_LYRIC, size);
+                token.fit = UiFont::width(trimmedRight(token.text), UiFont::DESKTOP_LYRIC, size);
             }
         }
 
@@ -789,6 +867,9 @@ namespace DesktopLyrics {
             key.fixFuck = Config::data().value("fixFuck", true);
             key.size = sizeIndex();
             key.revision = Lyrics::revision();
+            key.fonts = UiFont::generation();
+            key.desktopFont = UiFont::lyricGeneration(UiFont::LYRIC_DESKTOP);
+            key.scale = activeScale;
             const MusicSearch::Song* song = Player::current();
             if (song == nullptr) {
                 key.song = 0;
@@ -990,24 +1071,29 @@ namespace DesktopLyrics {
                 float rise = std::sin(local * PI) * item.size * WAVE * item.focus * beatBoost;
                 float y = base - rise;
                 UiFont::setShift(shift - lift - rise);
-                UiFont::drawOnBaseline(pieces[i], cursor, y, tint(UNSUNG, alpha), UiFont::STRONG, item.size);
                 if (!silhouette && item.focus > 0.002f && p > 0.0f) {
                     if (swell > 0.01f) {
                         UiFont::Mask halo = mask;
                         halo.lit = mask.lit * GLOW * swell;
                         halo.dim = 0.0f;
+                        halo.dimColor = 0;
                         float spread = std::max(1.0f, item.size * 0.035f);
                         for (int d = 0; d < 4; d++) {
                             float ox = d == 0 ? spread : d == 1 ? -spread : 0.0f;
                             float oy = d == 2 ? spread : d == 3 ? -spread : 0.0f;
-                            UiFont::drawOnBaselineMasked(pieces[i], cursor + ox, y + oy, tint(1.0f, alpha),
-                                                         UiFont::STRONG, item.size, halo);
+                            UiFont::drawOnBaselineMasked(pieces[i], cursor + ox, y + oy, lyricColor(1.0f, alpha),
+                                                         UiFont::DESKTOP_LYRIC, item.size, halo);
                         }
                     }
-                    UiFont::drawOnBaselineMasked(pieces[i], cursor, y, tint(1.0f, alpha), UiFont::STRONG, item.size,
-                                                 mask);
+                    UiFont::Mask fill = mask;
+                    fill.dimColor = lyricColor(0.0f, alpha);
+                    UiFont::drawOnBaselineMasked(pieces[i], cursor, y, lyricColor(1.0f, alpha), UiFont::DESKTOP_LYRIC,
+                                                 item.size, fill);
+                } else {
+                    UiFont::drawOnBaseline(pieces[i], cursor, y, lyricColor(0.0f, alpha), UiFont::DESKTOP_LYRIC,
+                                           item.size);
                 }
-                cursor += UiFont::width(pieces[i], UiFont::STRONG, item.size);
+                cursor += UiFont::width(pieces[i], UiFont::DESKTOP_LYRIC, item.size);
             }
             UiFont::setShift(shift);
         }
@@ -1036,43 +1122,51 @@ namespace DesktopLyrics {
                     drawEmphasis(token, tx, ty, p, item, shift, lift, mask, alpha);
                 } else {
                     UiFont::setShift(shift - lift);
-                    float baseTone = item.tone < 1.0f ? item.tone : UNSUNG;
-                    UiFont::drawOnBaseline(text, tx, ty, tint(baseTone, alpha), UiFont::STRONG, item.size);
-                    if (!silhouette && item.tone >= 1.0f && item.focus > 0.002f && p > 0.0f) {
-                        if (item.dynamic) {
-                            UiFont::drawOnBaselineMasked(text, tx, ty, tint(1.0f, alpha), UiFont::STRONG, item.size,
-                                                         mask);
+                    if (item.tone < 1.0f) {
+                        UiFont::drawOnBaseline(text, tx, ty, lyricColor(0.0f, alpha * item.tone), UiFont::DESKTOP_LYRIC,
+                                               item.size);
+                    } else if (silhouette) {
+                        UiFont::drawOnBaseline(text, tx, ty, lyricColor(0.0f, alpha), UiFont::DESKTOP_LYRIC, item.size);
+                    } else if (item.dynamic) {
+                        if (item.focus > 0.002f && p > 0.0f) {
+                            UiFont::Mask fill = mask;
+                            fill.dimColor = lyricColor(0.0f, alpha);
+                            UiFont::drawOnBaselineMasked(text, tx, ty, lyricColor(1.0f, alpha), UiFont::DESKTOP_LYRIC,
+                                                         item.size, fill);
                         } else {
-                            UiFont::drawOnBaseline(text, tx, ty, tint(1.0f, alpha * item.focus), UiFont::STRONG,
+                            UiFont::drawOnBaseline(text, tx, ty, lyricColor(0.0f, alpha), UiFont::DESKTOP_LYRIC,
                                                    item.size);
                         }
+                    } else {
+                        UiFont::drawOnBaseline(text, tx, ty, lyricColor(item.focus, alpha), UiFont::DESKTOP_LYRIC,
+                                               item.size);
                     }
                 }
                 if (!token.ruby.empty() && row.rubyH > 0.0f) {
                     UiFont::setShift(shift - lift);
                     float totalW = 0.0f;
                     for (const Lyrics::RubyTag& tag : token.ruby) {
-                        totalW += UiFont::width(tag.text, UiFont::STRONG, rubySize);
+                        totalW += UiFont::width(tag.text, UiFont::DESKTOP_LYRIC, rubySize);
                     }
                     float rx = tx + (token.fit - totalW) * 0.5f;
-                    float rBase = UiFont::lineBaseline(rowTop - lift, row.rubyH, UiFont::STRONG, rubySize);
+                    float rBase = UiFont::lineBaseline(rowTop - lift, row.rubyH, UiFont::DESKTOP_LYRIC, rubySize);
                     for (const Lyrics::RubyTag& tag : token.ruby) {
-                        float tw = UiFont::width(tag.text, UiFont::STRONG, rubySize);
-                        UiFont::drawOnBaseline(tag.text, rx, rBase, tint(UNSUNG, alpha * 0.85f), UiFont::STRONG,
-                                               rubySize);
-                        if (!silhouette && item.focus > 0.002f) {
-                            float rp = tag.duration > 0
-                                    ? std::clamp((float) ((ms - tag.start) / (double) tag.duration), 0.0f, 1.0f)
-                                    : (ms >= tag.start ? 1.0f : 0.0f);
-                            if (rp > 0.0f) {
-                                UiFont::Mask rMask;
-                                rMask.edge = rx - rubyFeather * 0.5f + rp * (tw + rubyFeather);
-                                rMask.feather = rubyFeather;
-                                rMask.lit = item.focus;
-                                rMask.dim = 0.0f;
-                                UiFont::drawOnBaselineMasked(tag.text, rx, rBase, tint(1.0f, alpha * 0.88f),
-                                                             UiFont::STRONG, rubySize, rMask);
-                            }
+                        float tw = UiFont::width(tag.text, UiFont::DESKTOP_LYRIC, rubySize);
+                        float rp = tag.duration > 0
+                                ? std::clamp((float) ((ms - tag.start) / (double) tag.duration), 0.0f, 1.0f)
+                                : (ms >= tag.start ? 1.0f : 0.0f);
+                        if (!silhouette && item.focus > 0.002f && rp > 0.0f) {
+                            UiFont::Mask rMask;
+                            rMask.edge = rx - rubyFeather * 0.5f + rp * (tw + rubyFeather);
+                            rMask.feather = rubyFeather;
+                            rMask.lit = item.focus;
+                            rMask.dim = 0.0f;
+                            rMask.dimColor = lyricColor(0.0f, alpha * 0.85f);
+                            UiFont::drawOnBaselineMasked(tag.text, rx, rBase, lyricColor(1.0f, alpha * 0.88f),
+                                                         UiFont::DESKTOP_LYRIC, rubySize, rMask);
+                        } else {
+                            UiFont::drawOnBaseline(tag.text, rx, rBase, lyricColor(0.0f, alpha * 0.85f),
+                                                   UiFont::DESKTOP_LYRIC, rubySize);
                         }
                         rx += tw;
                     }
@@ -1093,7 +1187,8 @@ namespace DesktopLyrics {
             float cy = top + item.space * 0.5f;
             for (int j = 0; j < 3; j++) {
                 float on = std::clamp(progress * 3.0f - (float) j, 0.0f, 1.0f);
-                UiRender::circle(left + (float) j * step, cy, radius * scale, tint(1.0f, alpha * (0.4f + 0.6f * on)));
+                UiRender::circle(left + (float) j * step, cy, radius * scale,
+                                 lyricColor(on, alpha * (0.4f + 0.6f * on)));
             }
         }
 
@@ -1126,18 +1221,17 @@ namespace DesktopLyrics {
                 for (const Row& row : item.rows) {
                     float rowTop = y;
                     y += row.rubyH;
-                    float base = UiFont::lineBaseline(y, item.rowH, UiFont::STRONG, item.size);
+                    float base = UiFont::lineBaseline(y, item.rowH, UiFont::DESKTOP_LYRIC, item.size);
                     drawRow(item, row, alignedX(width, row.width, item.duet), rowTop, base, ms, alpha, shift);
                     y += item.rowH;
                 }
                 if (!item.backing.empty()) {
                     y += item.extraGap;
-                    float tone = EXTRA_TONE * (0.75f + 0.25f * item.focus);
                     for (const Row& row : item.backing) {
-                        float base = UiFont::lineBaseline(y, item.extraRowH, UiFont::STRONG, item.extraSize);
+                        float base = UiFont::lineBaseline(y, item.extraRowH, UiFont::DESKTOP_LYRIC, item.extraSize);
                         UiFont::drawOnBaseline(row.text, alignedX(width, row.width, item.duet), base,
-                                               tint(tone, alpha * (0.7f + 0.3f * item.focus)), UiFont::STRONG,
-                                               item.extraSize);
+                                               lyricColor(0.35f * item.focus, alpha * (0.7f + 0.3f * item.focus)),
+                                               UiFont::DESKTOP_LYRIC, item.extraSize);
                         y += item.extraRowH;
                     }
                 }
@@ -1146,13 +1240,11 @@ namespace DesktopLyrics {
                         return;
                     }
                     y += item.extraGap;
-                    float romanBase = EXTRA_TONE * 0.88f;
-                    float tone = romanBase + (1.0f - romanBase) * 0.35f * item.focus;
                     float rFeather = item.romanSize * FEATHER;
                     for (const Row& row : item.roman) {
-                        float base = UiFont::lineBaseline(y, item.extraRowH, UiFont::STRONG, item.romanSize);
+                        float base = UiFont::lineBaseline(y, item.extraRowH, UiFont::DESKTOP_LYRIC, item.romanSize);
                         float rx = alignedX(width, row.width, item.duet);
-                        if (item.dynamicRoman && !silhouette && item.focus > 0.002f) {
+                        if (item.dynamicRoman) {
                             for (const Token& token : row.tokens) {
                                 std::string text = trimmedRight(token.text);
                                 if (text.empty()) {
@@ -1160,21 +1252,24 @@ namespace DesktopLyrics {
                                 }
                                 float tx = rx + token.x;
                                 float p = progressOf(token, ms);
-                                UiFont::drawOnBaseline(text, tx, base, tint(romanBase * 0.9f, alpha), UiFont::STRONG,
-                                                       item.romanSize);
-                                if (p > 0.0f) {
+                                if (!silhouette && item.focus > 0.002f && p > 0.0f) {
                                     UiFont::Mask mask;
                                     mask.edge = tx - rFeather * 0.5f + p * (token.fit + rFeather);
                                     mask.feather = rFeather;
                                     mask.lit = item.focus;
                                     mask.dim = 0.0f;
-                                    UiFont::drawOnBaselineMasked(text, tx, base, tint(1.0f, alpha * 0.9f),
-                                                                 UiFont::STRONG, item.romanSize, mask);
+                                    mask.dimColor = lyricColor(0.0f, alpha * 0.8f);
+                                    UiFont::drawOnBaselineMasked(text, tx, base, lyricColor(1.0f, alpha * 0.9f),
+                                                                 UiFont::DESKTOP_LYRIC, item.romanSize, mask);
+                                } else {
+                                    UiFont::drawOnBaseline(text, tx, base, lyricColor(0.0f, alpha * 0.8f),
+                                                           UiFont::DESKTOP_LYRIC, item.romanSize);
                                 }
                             }
                         } else {
-                            UiFont::drawOnBaseline(row.text, rx, base, tint(tone, alpha), UiFont::STRONG,
-                                                   item.romanSize);
+                            UiFont::drawOnBaseline(row.text, rx, base,
+                                                   lyricColor(0.35f * item.focus, alpha * (0.8f + 0.1f * item.focus)),
+                                                   UiFont::DESKTOP_LYRIC, item.romanSize);
                         }
                         y += item.extraRowH;
                     }
@@ -1184,11 +1279,11 @@ namespace DesktopLyrics {
                         return;
                     }
                     y += item.extraGap;
-                    float tone = EXTRA_TONE + (1.0f - EXTRA_TONE) * 0.4f * item.focus;
                     for (const Row& row : item.extra) {
-                        float base = UiFont::lineBaseline(y, item.extraRowH, UiFont::STRONG, item.extraSize);
-                        UiFont::drawOnBaseline(row.text, alignedX(width, row.width, item.duet), base, tint(tone, alpha),
-                                               UiFont::STRONG, item.extraSize);
+                        float base = UiFont::lineBaseline(y, item.extraRowH, UiFont::DESKTOP_LYRIC, item.extraSize);
+                        UiFont::drawOnBaseline(row.text, alignedX(width, row.width, item.duet), base,
+                                               lyricColor(0.4f * item.focus, alpha * (0.82f + 0.12f * item.focus)),
+                                               UiFont::DESKTOP_LYRIC, item.extraSize);
                         y += item.extraRowH;
                     }
                 };
@@ -1332,7 +1427,7 @@ namespace DesktopLyrics {
                 if (pressed == button.action && over == button.action) {
                     tone *= 0.8f;
                 }
-                uint32_t color = tint(1.0f, tone);
+                uint32_t color = whiteAlpha(tone);
                 float saved = UiRender::alphaMul;
                 UiRender::alphaMul = saved * visible;
                 if (button.action == TOGGLE) {
@@ -1989,27 +2084,35 @@ namespace DesktopLyrics {
                 float fade = fadeRows[(size_t) y];
                 for (int x = 0; x < w; x++) {
                     float a = (float) src[3] / 255.0f;
-                    float v = std::min(a, ((float) src[0] + (float) src[1] + (float) src[2]) / 765.0f);
+                    float b = std::min(a, (float) src[0] / 255.0f);
+                    float g = std::min(a, (float) src[1] / 255.0f);
+                    float r = std::min(a, (float) src[2] / 255.0f);
                     float shade = shadeAt(tight, bloom, w, halfW, halfH, x, y, sy, 1.0f);
                     a *= fade;
-                    v *= fade;
+                    b *= fade;
+                    g *= fade;
+                    r *= fade;
                     shade *= fade;
                     float alpha = a + shade * (1.0f - a);
-                    float value = v;
                     if (frame != nullptr) {
                         float ca = (float) frame[3] / 255.0f;
-                        float cv = std::min(ca, ((float) frame[0] + (float) frame[1] + (float) frame[2]) / 765.0f);
+                        float cb = std::min(ca, (float) frame[0] / 255.0f);
+                        float cg = std::min(ca, (float) frame[1] / 255.0f);
+                        float cr = std::min(ca, (float) frame[2] / 255.0f);
                         float cs = shadeAt(chromeTight, chromeBloom, w, halfW, halfH, x, y, chromeSy, ICON_SHADOW);
                         float under = ca + cs * (1.0f - ca);
-                        value += cv * (1.0f - alpha);
-                        alpha += under * (1.0f - alpha);
+                        float keep = 1.0f - alpha;
+                        b += cb * keep;
+                        g += cg * keep;
+                        r += cr * keep;
+                        alpha += under * keep;
                         frame += 4;
                     }
-                    unsigned char byte = (unsigned char) std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f);
-                    dst[0] = byte;
-                    dst[1] = byte;
-                    dst[2] = byte;
-                    dst[3] = (unsigned char) std::lround(std::clamp(alpha, 0.0f, 1.0f) * 255.0f);
+                    unsigned char outA = (unsigned char) std::lround(std::clamp(alpha, 0.0f, 1.0f) * 255.0f);
+                    dst[0] = std::min(outA, (unsigned char) std::lround(std::clamp(b, 0.0f, 1.0f) * 255.0f));
+                    dst[1] = std::min(outA, (unsigned char) std::lround(std::clamp(g, 0.0f, 1.0f) * 255.0f));
+                    dst[2] = std::min(outA, (unsigned char) std::lround(std::clamp(r, 0.0f, 1.0f) * 255.0f));
+                    dst[3] = outA;
                     src += 4;
                     dst += 4;
                 }
@@ -2126,7 +2229,8 @@ namespace DesktopLyrics {
         if (covered && shown <= 0.0f) {
             return false;
         }
-        return Player::state() == Player::State::Playing || !settled || dragging || pressed >= 0 || pointerIn;
+        return Player::state() == Player::State::Playing || !settled || colorDirty || dragging || pressed >= 0 ||
+                pointerIn;
     }
 
     bool claimCursor() {
@@ -2201,11 +2305,10 @@ namespace DesktopLyrics {
         hover = approach(hover, !locked() && engaged ? 1.0f : 0.0f, 14.0f, dt);
         lockShown = approach(lockShown, engaged ? 1.0f : 0.0f, 14.0f, dt);
         shown = approach(shown, covered ? 0.0f : 1.0f, 10.0f, dt);
-        double ms = Player::position() * 1000.0;
-        update(ms, dt);
-        layoutButtons(width);
-        updateButtons(dt);
-
+        if (colorDirty) {
+            colorDirty = false;
+            settled = false;
+        }
         ImGuiIO& io = ImGui::GetIO();
         ImVec2 savedSize = io.DisplaySize;
         ImVec2 savedFramebuffer = io.DisplayFramebufferScale;
@@ -2218,12 +2321,20 @@ namespace DesktopLyrics {
         float savedPivotY = UiRender::pivotY;
         io.DisplaySize = ImVec2((float) w, (float) h);
         io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+        UiRender::reset();
+        UiRender::uiScale = activeScale / (float) UiRender::guiScale();
+        double ms = Player::position() * 1000.0;
+        UiFont::setFlat(true);
+        update(ms, dt);
+        layoutButtons(width);
+        updateButtons(dt);
         paintList(shadowList, LAYER_SHADOW, w, h, width, height, ms);
         paintList(contentList, LAYER_TEXT, w, h, width, height, ms);
         if (chromeShown()) {
             paintList(chromeList, LAYER_CHROME, w, h, width, height, ms);
             paintList(chromeShadowList, LAYER_CHROME_SHADOW, w, h, width, height, ms);
         }
+        UiFont::setFlat(false);
         io.DisplaySize = savedSize;
         io.DisplayFramebufferScale = savedFramebuffer;
         UiRender::uiScale = savedUi;

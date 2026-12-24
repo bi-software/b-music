@@ -1415,7 +1415,7 @@ namespace LyricsScroll {
             builtRomanization = romanization;
             builtSwapOrder = swapOrder;
             builtFixFuck = fixFuck;
-            builtFonts = UiFont::lyricGeneration();
+            builtFonts = UiFont::lyricGeneration(UiFont::LYRIC_SCROLL);
         }
 
         bool backingActive(size_t i, double ms, int highlight, int target, bool synced) const {
@@ -1785,7 +1785,7 @@ namespace LyricsScroll {
             bool fixFuck = Config::data().value("fixFuck", true);
             if (revision != builtRevision || std::fabs(w - builtWidth) > 0.5f || translation != builtTranslation ||
                 romanization != builtRomanization || swapOrder != builtSwapOrder || fixFuck != builtFixFuck ||
-                UiFont::lyricGeneration() != builtFonts) {
+                UiFont::lyricGeneration(UiFont::LYRIC_SCROLL) != builtFonts) {
                 build(w, m, revision, translation, romanization, swapOrder, fixFuck);
             }
             if (items.empty()) {

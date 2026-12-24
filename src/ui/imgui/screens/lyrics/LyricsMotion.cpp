@@ -1886,7 +1886,7 @@ namespace LyricsMotion {
         bool swapOrder = swapOrderOn();
         bool fixFuck = Config::data().value("fixFuck", true);
         int target = targetAt(ms);
-        unsigned fonts = UiFont::lyricGeneration();
+        unsigned fonts = UiFont::lyricGeneration(UiFont::LYRIC_MOTION);
         bool resized = std::fabs(w - builtWidth) > 0.5f || std::fabs(h - builtHeight) > 0.5f;
         bool styleChanged = translation != builtTranslation || romanization != builtRomanization ||
                 swapOrder != builtSwapOrder || fixFuck != builtFixFuck || fonts != builtFonts;

@@ -5,8 +5,8 @@
 namespace LyricFonts {
 
     namespace {
-        constexpr int SLOTS = 2;
-        const char* const KEYS[SLOTS] = {"lyricFontScroll", "lyricFontMotion"};
+        constexpr int SLOTS = UiFont::LYRIC_PREVIEW;
+        const char* const KEYS[SLOTS] = {"lyricFontScroll", "lyricFontMotion", "lyricFontDesktop"};
 
         Choice chosen[SLOTS];
         bool restored = false;

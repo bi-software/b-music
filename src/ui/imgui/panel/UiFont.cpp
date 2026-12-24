@@ -471,11 +471,12 @@ namespace UiFont {
         std::vector<std::string> fontProblems;
         std::unordered_map<ImFont*, float> fontScales;
         std::unordered_map<std::string, std::string> fitted;
+        constexpr int LYRIC_FAMILIES[LYRIC_SLOTS] = {SCROLL_LYRIC, MOTION_LYRIC, DESKTOP_LYRIC, PREVIEW};
         Loaded lyricSlots[LYRIC_SLOTS];
         LyricFont lyricActive[LYRIC_SLOTS];
         LyricFont lyricWanted[LYRIC_SLOTS];
         bool lyricPending = false;
-        unsigned lyricRevision = 0;
+        unsigned lyricRevision[LYRIC_SLOTS] = {};
         bool flat = false;
         std::unordered_map<ImFont*, ImFont*> flatTwins;
     }
@@ -765,7 +766,7 @@ namespace UiFont {
     }
 
     static int lyricRoot(int family) {
-        return family == SCROLL_LYRIC ? STRONG : family == MOTION_LYRIC ? SERIF : MEDIUM;
+        return (family == SCROLL_LYRIC || family == DESKTOP_LYRIC) ? STRONG : family == MOTION_LYRIC ? SERIF : MEDIUM;
     }
 
     static int resolved(int family) {
@@ -774,6 +775,7 @@ namespace UiFont {
             case SCROLL_NOTE: return lyricSlots[LYRIC_SCROLL].font != nullptr ? SCROLL_NOTE : MEDIUM;
             case MOTION_LYRIC: return lyricSlots[LYRIC_MOTION].font != nullptr ? MOTION_LYRIC : SERIF;
             case MOTION_NOTE: return lyricSlots[LYRIC_MOTION].font != nullptr ? MOTION_NOTE : MEDIUM;
+            case DESKTOP_LYRIC: return lyricSlots[LYRIC_DESKTOP].font != nullptr ? DESKTOP_LYRIC : STRONG;
             case PREVIEW: return lyricSlots[LYRIC_PREVIEW].font != nullptr ? PREVIEW : MEDIUM;
             default: return family;
         }
@@ -1112,6 +1114,7 @@ namespace UiFont {
             float feather = 1.0f;
             float lit = 1.0f;
             float dim = 1.0f;
+            uint32_t dimColor = 0;
         };
 
         ActiveMask activeMask;
@@ -1139,10 +1142,13 @@ namespace UiFont {
             return 1.0f + (t - 1.0f) * activeFade.strength;
         }
 
-        float maskFactor(float x) {
+        float maskProgress(float x) {
             float t = std::clamp((activeMask.edge - x) / activeMask.feather + 0.5f, 0.0f, 1.0f);
-            t = t * t * (3.0f - 2.0f * t);
-            return activeMask.dim + (activeMask.lit - activeMask.dim) * t;
+            return t * t * (3.0f - 2.0f * t);
+        }
+
+        float maskFactor(float x) {
+            return activeMask.dim + (activeMask.lit - activeMask.dim) * maskProgress(x);
         }
 
         ImU32 shaded(ImU32 col, bool lcd, float factor) {
@@ -1217,6 +1223,8 @@ namespace UiFont {
             dl->PrimReserve(visible * 6, visible * 4);
             unsigned int alpha = (color >> 24) & 0xFF;
             ImU32 col = lcd ? IM_COL32(alpha, alpha, alpha, alpha) : RenderUtil::imColor(color);
+            bool colorMask = activeMask.on && activeMask.dimColor != 0 && !lcd;
+            uint32_t dimArgb = colorMask ? UiRender::applyAlpha(activeMask.dimColor) : 0;
             bool snapped = std::fabs(extraScale - 1.0f) < 0.001f;
             float pen = x;
             float shift = verticalShift * UiRender::uiScale;
@@ -1237,12 +1245,22 @@ namespace UiFont {
                     dl->PrimRectUV(ImVec2(x1 * unit, y1 * unit), ImVec2(x2 * unit, y2 * unit),
                                    ImVec2(glyph->U0, glyph->V0), ImVec2(glyph->U1, glyph->V1), tint);
                     if (activeMask.on || activeFade.on) {
-                        float left = activeMask.on ? maskFactor(x1) : 1.0f;
-                        float right = activeMask.on ? maskFactor(x2) : 1.0f;
-                        dl->_VtxWritePtr[-4].col = shaded(tint, lcd, left * fadeFactor(x1, y1));
-                        dl->_VtxWritePtr[-3].col = shaded(tint, lcd, right * fadeFactor(x2, y1));
-                        dl->_VtxWritePtr[-2].col = shaded(tint, lcd, right * fadeFactor(x2, y2));
-                        dl->_VtxWritePtr[-1].col = shaded(tint, lcd, left * fadeFactor(x1, y2));
+                        if (colorMask) {
+                            ImU32 white = glyph->Colored ? ~IM_COL32_A_MASK : 0;
+                            ImU32 left = RenderUtil::imColor(UiRender::mix(dimArgb, color, maskFactor(x1))) | white;
+                            ImU32 right = RenderUtil::imColor(UiRender::mix(dimArgb, color, maskFactor(x2))) | white;
+                            dl->_VtxWritePtr[-4].col = shaded(left, false, fadeFactor(x1, y1));
+                            dl->_VtxWritePtr[-3].col = shaded(right, false, fadeFactor(x2, y1));
+                            dl->_VtxWritePtr[-2].col = shaded(right, false, fadeFactor(x2, y2));
+                            dl->_VtxWritePtr[-1].col = shaded(left, false, fadeFactor(x1, y2));
+                        } else {
+                            float left = activeMask.on ? maskFactor(x1) : 1.0f;
+                            float right = activeMask.on ? maskFactor(x2) : 1.0f;
+                            dl->_VtxWritePtr[-4].col = shaded(tint, lcd, left * fadeFactor(x1, y1));
+                            dl->_VtxWritePtr[-3].col = shaded(tint, lcd, right * fadeFactor(x2, y1));
+                            dl->_VtxWritePtr[-2].col = shaded(tint, lcd, right * fadeFactor(x2, y2));
+                            dl->_VtxWritePtr[-1].col = shaded(tint, lcd, left * fadeFactor(x1, y2));
+                        }
                     }
                 }
                 pen += glyph->AdvanceX * glyphScale;
@@ -1878,13 +1896,12 @@ namespace UiFont {
     }
 
     static void scaleLyricFonts() {
-        const int families[LYRIC_SLOTS] = {SCROLL_LYRIC, MOTION_LYRIC, PREVIEW};
         for (int slot = 0; slot < LYRIC_SLOTS; slot++) {
             ImFont* font = lyricSlots[slot].font;
             if (font == nullptr) {
                 continue;
             }
-            float reference = capHeight(baseFonts[lyricRoot(families[slot])]);
+            float reference = capHeight(baseFonts[lyricRoot(LYRIC_FAMILIES[slot])]);
             float own = capHeight(font);
             fontScales[font] = reference > 0.0f && own > 0.0f ? std::clamp(reference / own, 0.8f, 1.25f) : 1.0f;
         }
@@ -1895,7 +1912,6 @@ namespace UiFont {
         bool changed = false;
         if (lyricPending) {
             lyricPending = false;
-            const int families[LYRIC_SLOTS] = {SCROLL_LYRIC, MOTION_LYRIC, PREVIEW};
             for (int slot = 0; slot < LYRIC_SLOTS; slot++) {
                 if (lyricWanted[slot] == lyricActive[slot]) {
                     continue;
@@ -1904,7 +1920,8 @@ namespace UiFont {
                 fontScales.erase(lyricSlots[slot].font);
                 release(lyricSlots[slot]);
                 lyricSlots[slot] = loadLyric(lyricActive[slot]);
-                baseFonts[families[slot]] = lyricSlots[slot].font;
+                baseFonts[LYRIC_FAMILIES[slot]] = lyricSlots[slot].font;
+                lyricRevision[slot]++;
                 changed = true;
             }
             baseFonts[SCROLL_NOTE] = lyricSlots[LYRIC_SCROLL].font;
@@ -1916,7 +1933,6 @@ namespace UiFont {
             inks.clear();
             bakedSizes.clear();
             fitted.clear();
-            lyricRevision++;
         }
         if (changed || themed) {
             scaleLyricFonts();
@@ -1942,8 +1958,8 @@ namespace UiFont {
         return slot >= 0 && slot < LYRIC_SLOTS && lyricSlots[slot].font != nullptr;
     }
 
-    unsigned lyricGeneration() {
-        return lyricRevision;
+    unsigned lyricGeneration(int slot) {
+        return slot >= 0 && slot < LYRIC_SLOTS ? lyricRevision[slot] : 0;
     }
 
     void setFlat(bool on) {
@@ -2280,8 +2296,10 @@ namespace UiFont {
         activeMask.feather = std::max(0.01f, UiRender::transformW(mask.feather));
         activeMask.lit = mask.lit;
         activeMask.dim = mask.dim;
+        activeMask.dimColor = mask.dimColor;
         drawOnBaseline(text, x, base, rgba, family, size);
         activeMask.on = false;
+        activeMask.dimColor = 0;
     }
 
     void setFade(const Fade& fade) {
