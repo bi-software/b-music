@@ -584,7 +584,6 @@ namespace AudioOutput {
         }
 
         void resetLevels() {
-            equalizer.reset();
             gain = 0.0f;
             balanceGain = 1.0f;
             balancePower = 0.0f;
@@ -596,6 +595,7 @@ namespace AudioOutput {
             {
                 std::lock_guard<std::mutex> guard(sourceLock);
                 resetLevels();
+                equalizer.reset();
                 tailFrames = 0;
                 tailAt = 0;
             }
@@ -696,7 +696,6 @@ namespace AudioOutput {
                     mainLag = 0.0;
                 } else {
                     if (session != stretchOwner || session->seeks() != stretchSeeks) {
-                        equalizer.reset();
                         mainStretch.reset();
                         stretchOwner = session;
                         stretchSeeks = session->seeks();

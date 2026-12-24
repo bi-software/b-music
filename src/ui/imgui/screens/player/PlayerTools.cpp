@@ -22,7 +22,7 @@ namespace PlayerTools {
         std::vector<Entry> defaults() {
             std::vector<Entry> out;
             for (int i = 0; i < COUNT; i++) {
-                out.push_back({(Tool) i, Place::Bar});
+                out.push_back({(Tool) i, (Tool) i == Tool::Equalizer ? Place::Fold : Place::Bar});
             }
             return out;
         }
@@ -66,7 +66,7 @@ namespace PlayerTools {
                     continue;
                 }
                 if ((Tool) i == Tool::Equalizer && locate(Tool::Volume) != list.end()) {
-                    list.insert(locate(Tool::Volume), {Tool::Equalizer, Place::Bar});
+                    list.insert(locate(Tool::Volume), {Tool::Equalizer, Place::Fold});
                     continue;
                 }
                 auto at = list.begin();

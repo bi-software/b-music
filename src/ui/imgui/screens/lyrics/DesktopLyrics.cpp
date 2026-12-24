@@ -2,6 +2,7 @@
 #include "app/music/Lyrics.h"
 #include "app/player/Player.h"
 #include "app/system/Config.h"
+#include "ui/imgui/panel/NewUi.h"
 #include "ui/imgui/panel/UiFont.h"
 #include "ui/imgui/panel/UiRender.h"
 #include "ui/imgui/screens/shell/SvgIcon.h"
@@ -43,6 +44,7 @@ namespace DesktopLyrics {
         uint32_t playedColorState = 0;
         uint32_t unplayedColorState = 0;
         bool colorDirty = false;
+        bool colorUnsaved = false;
 
         int readInt(const char* key, int fallback) {
             const nlohmann::json& doc = Config::data();
@@ -74,7 +76,14 @@ namespace DesktopLyrics {
             } else {
                 Config::data()[key] = ColorMath::format(opaque);
             }
-            Config::save();
+            colorUnsaved = true;
+        }
+
+        void saveColors() {
+            if (colorUnsaved) {
+                colorUnsaved = false;
+                Config::save();
+            }
         }
     }
 
@@ -2253,6 +2262,9 @@ namespace DesktopLyrics {
     }
 
     void frame(float scale) {
+        if (!NewUi::mouseDown) {
+            saveColors();
+        }
         if (!enabled()) {
             if (window != nullptr && visible) {
                 hide();
@@ -2351,6 +2363,7 @@ namespace DesktopLyrics {
     }
 
     void shutdown() {
+        saveColors();
         if (window != nullptr) {
             DestroyWindow(window);
             window = nullptr;

@@ -6,16 +6,16 @@
 #include "app/music/Library.h"
 #include "app/music/LocalIndex.h"
 #include "app/music/Together.h"
+#include "app/player/EqPresets.h"
 #include "app/player/Player.h"
 #include "app/system/Config.h"
 #include "ui/imgui/screens/account/LoginDialog.h"
 #include "ui/imgui/screens/music/MusicMenus.h"
 #include "ui/imgui/screens/music/MusicRows.h"
 #include "ui/imgui/screens/player/PlayerTools.h"
-#include "app/player/EqPresets.h"
-#include "ui/imgui/screens/settings/EqualizerDialog.h"
 #include "ui/imgui/screens/player/QueuePanel.h"
 #include "ui/imgui/screens/player/TogetherPanel.h"
+#include "ui/imgui/screens/settings/EqualizerDialog.h"
 #include "ui/imgui/screens/settings/SettingsScreen.h"
 #include "ui/imgui/screens/lyrics/LyricsPage.h"
 #include "ui/imgui/screens/player/VolumeControl.h"
@@ -449,15 +449,17 @@ namespace PlayerBar {
 
         std::string eqHint() {
             const auto& lib = EqPresets::library();
-            if (!lib.current.enabled) return "均衡器 (EQ) · 已关闭";
-            return "均衡器 (EQ) · " + (lib.selected.empty() ? std::string("手动调节") : lib.selected);
+            if (!lib.current.enabled) {
+                return "均衡器已关闭";
+            }
+            return "均衡器：" + (lib.selected.empty() ? std::string("手动调节") : lib.selected);
         }
 
         void drawEqualizerButton(float x, float cy, bool blocked) {
             bool enabled = EqPresets::library().current.enabled;
             if (MusicRows::shapeButton("player#eq", (int) SvgIcon::Shape::Equalizer, eqHint(), x, cy, ICON_SIZE,
-                                       enabled ? UiTheme::accent() : UiTheme::textMuted(),
-                                       enabled ? UiTheme::accentHover() : UiTheme::textPrimary(), blocked)) {
+                                       enabled ? UiTheme::textPrimary() : UiTheme::textMuted(), UiTheme::textPrimary(),
+                                       blocked)) {
                 EqualizerDialog::open();
             }
         }
@@ -474,7 +476,7 @@ namespace PlayerBar {
             float volumeX = x + w - PAD - 6.0f - HIT * 0.5f;
             drawVolumeButton(volumeX, cy, false);
             for (const auto& entry : PlayerTools::entries()) {
-                if (entry.tool == PlayerTools::Tool::Equalizer && entry.place != PlayerTools::Place::Hidden) {
+                if (entry.tool == PlayerTools::Tool::Equalizer && entry.place == PlayerTools::Place::Bar) {
                     drawEqualizerButton(volumeX - HIT - 6.0f, cy, false);
                 }
             }
@@ -486,8 +488,8 @@ namespace PlayerBar {
         using Tool = PlayerTools::Tool;
         using Place = PlayerTools::Place;
 
-        constexpr Tool PRIORITY[] = {Tool::Volume, Tool::Equalizer, Tool::Like, Tool::Comment, Tool::Quality,
-                                     Tool::Speed, Tool::DesktopLyrics, Tool::Together, Tool::Dislike};
+        constexpr Tool PRIORITY[] = {Tool::Like,          Tool::Comment,   Tool::Volume,   Tool::Quality, Tool::Speed,
+                                     Tool::DesktopLyrics, Tool::Equalizer, Tool::Together, Tool::Dislike};
 
         struct RectBox {
             float x = 0.0f;

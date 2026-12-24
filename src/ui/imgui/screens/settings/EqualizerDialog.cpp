@@ -81,7 +81,7 @@ namespace EqualizerDialog {
                 UiRender::circle(cx, pos, 3, UiTheme::surface());
                 center(std::format("{:g}", db == 0 ? 0.f : db), cx, y - half - 31, db != 0 && s.enabled);
                 double hz = i ? Equalizer::frequency(s.bands, i - 1) : 0;
-                center(!i ? "前级" : hz >= 1000 ? std::format("{:g}k", hz / 1000) : std::format("{:g}", hz),
+                center(!i ? "整体" : hz >= 1000 ? std::format("{:g}k", hz / 1000) : std::format("{:g}", hz),
                        cx, y + half + 10, dragging == i);
             }
         }
@@ -147,7 +147,7 @@ namespace EqualizerDialog {
                 }
                 deleting = !deleting;
             }
-            Dialog::note(reserved ? "该名称已保留，请换一个名称" : "频率 (Hz) · 增益 ±12 dB · 调节时自动开启",
+            Dialog::note(reserved ? "该名称已保留，请换一个名称" : "拖动滑块会自动开启均衡器",
                          left, Dialog::footerTop(y, h) + 5, width - 210, reserved);
             int action = Dialog::footer(x, y, w, h, {{"eq#reset", "重置"}, {"eq#done", "完成", true}});
             if (action == 0) choose("平直");
