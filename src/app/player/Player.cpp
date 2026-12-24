@@ -2280,6 +2280,10 @@ namespace Player {
         return revision;
     }
 
+    unsigned selectionRevision() {
+        return selection;
+    }
+
     void moveQueueItem(size_t fromPlace, size_t toPlace) {
         if (!canReorderQueue() || fromPlace >= list.size() || toPlace >= list.size() || fromPlace == toPlace) {
             return;

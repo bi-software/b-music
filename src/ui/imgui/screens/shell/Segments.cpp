@@ -58,8 +58,11 @@ namespace Segments {
     }
 
     int draw(const std::string& owner, int current, const std::vector<Item>& items, float x, float y, bool covered,
-             float maxWidth) {
+             float maxWidth, float* drawnWidth) {
         if (items.empty()) {
+            if (drawnWidth != nullptr) {
+                *drawnWidth = 0.0f;
+            }
             return current;
         }
         bool compact = maxWidth > 0.0f && width(items) > maxWidth;
@@ -113,7 +116,11 @@ namespace Segments {
         }
         std::string base = "segments#" + owner;
         int count = (int) items.size();
-        UiRender::roundRect(x, y, cursor + 2.0f - x, HEIGHT, 8.0f, UiTheme::surfaceRaised());
+        float totalW = cursor + 2.0f - x;
+        if (drawnWidth != nullptr) {
+            *drawnWidth = totalW;
+        }
+        UiRender::roundRect(x, y, totalW, HEIGHT, 8.0f, UiTheme::surfaceRaised());
         float slide = std::clamp(UiState::motion(base + "#slide", (float) index, 16.0f), 0.0f, (float) (count - 1));
         int lower = std::min((int) slide, count - 1);
         int upper = std::min(lower + 1, count - 1);

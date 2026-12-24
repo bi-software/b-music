@@ -3,21 +3,41 @@
 #include "app/system/Notices.h"
 
 #include <algorithm>
+#include <array>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace Artists {
 
     namespace {
+        constexpr int SONG_PAGE = 50;
         constexpr int ALBUM_PAGE = 30;
         constexpr int MV_PAGE = 30;
 
+        std::uint64_t nextRequest = 0;
+
+        struct SongCache {
+            SongList list;
+            std::unordered_set<std::int64_t> ids;
+            std::uint64_t request = 0;
+        };
+
         std::unordered_map<std::int64_t, Detail> details;
+        std::unordered_map<std::int64_t, std::array<SongCache, 2>> songLists;
         std::unordered_map<std::int64_t, AlbumList> albumLists;
         std::unordered_map<std::int64_t, MvList> mvLists;
         std::unordered_map<std::int64_t, Similar> similarLists;
         int generation = 0;
+
+        size_t sortIndex(SongSort sort) {
+            return sort == SongSort::Time ? 1 : 0;
+        }
+
+        const char* sortOrder(SongSort sort) {
+            return sort == SongSort::Time ? "time" : "hot";
+        }
 
         Detail* find(std::int64_t id) {
             auto found = details.find(id);
@@ -36,29 +56,6 @@ namespace Artists {
                 out += name;
             }
             return out;
-        }
-
-        void songs(std::int64_t id) {
-            int serial = generation;
-            MusicApi::request<b_music_base_ncm::ArtistSongsResult>(
-                    [id](MusicApi::Client& client) { return client.get_artist_top_songs(id); },
-                    [id, serial](MusicApi::Result<b_music_base_ncm::ArtistSongsResult> result) {
-                        Detail* entry = serial == generation ? find(id) : nullptr;
-                        if (entry == nullptr) {
-                            return;
-                        }
-                        entry->loading = false;
-                        if (!result || !result->is_success) {
-                            entry->problem = !result ? MusicApi::describe(result.error())
-                                                     : std::string("歌曲加载失败，请稍后重试");
-                            return;
-                        }
-                        entry->songs.clear();
-                        for (const b_music_base_ncm::MusicDetail& song : result->songs) {
-                            entry->songs.push_back(MusicSearch::songFrom(song));
-                        }
-                        entry->loaded = true;
-                    });
         }
 
         void followState(std::int64_t id) {
@@ -104,7 +101,8 @@ namespace Artists {
                         entry->albumCount = artist.album_size;
                         entry->mvCount = std::max(artist.mv_size, result->video_count);
                         entry->userId = result->user_id;
-                        songs(id);
+                        entry->loading = false;
+                        entry->loaded = true;
                     });
             followState(id);
         }
@@ -129,6 +127,7 @@ namespace Artists {
         if (id <= 0) {
             return;
         }
+        songLists.erase(id);
         albumLists.erase(id);
         mvLists.erase(id);
         similarLists.erase(id);
@@ -139,6 +138,71 @@ namespace Artists {
         }
         entry->problem.clear();
         load(id);
+    }
+
+    const SongList& songs(std::int64_t id, SongSort sort) {
+        static const SongList empty;
+        if (id <= 0) {
+            return empty;
+        }
+        SongList& list = songLists[id][sortIndex(sort)].list;
+        if (list.items.empty() && list.more && !list.loading && list.problem.empty()) {
+            moreSongs(id, sort);
+        }
+        return list;
+    }
+
+    void moreSongs(std::int64_t id, SongSort sort) {
+        auto found = songLists.find(id);
+        if (found == songLists.end()) {
+            return;
+        }
+        SongCache& cache = found->second[sortIndex(sort)];
+        SongList& list = cache.list;
+        if (list.loading || !list.more || !MusicApi::ready()) {
+            return;
+        }
+        list.loading = true;
+        list.problem.clear();
+        int offset = list.offset;
+        cache.request = ++nextRequest;
+        const char* order = sortOrder(sort);
+        MusicApi::request<b_music_base_ncm::ArtistSongsResult>(
+                [id, order, offset](MusicApi::Client& client) {
+                    return client.get_artist_songs(id, order, SONG_PAGE, offset);
+                },
+                [id, sort, request = cache.request](MusicApi::Result<b_music_base_ncm::ArtistSongsResult> result) {
+                    auto found = songLists.find(id);
+                    if (found == songLists.end()) {
+                        return;
+                    }
+                    SongCache& cache = found->second[sortIndex(sort)];
+                    SongList& list = cache.list;
+                    if (!list.loading || cache.request != request) {
+                        return;
+                    }
+                    list.loading = false;
+                    if (!result || !result->is_success) {
+                        list.problem =
+                                !result ? MusicApi::describe(result.error()) : std::string("歌曲加载失败，请稍后重试");
+                        return;
+                    }
+                    if (result->total > 0) {
+                        list.total = result->total;
+                    }
+                    size_t before = list.items.size();
+                    for (const b_music_base_ncm::MusicDetail& song : result->songs) {
+                        if (song.song_id > 0 && cache.ids.insert(song.song_id).second) {
+                            list.items.push_back(MusicSearch::songFrom(song));
+                        }
+                    }
+                    if (result->more && list.items.size() == before) {
+                        list.problem = "歌曲加载失败，请稍后重试";
+                        return;
+                    }
+                    list.offset += (int) result->songs.size();
+                    list.more = result->more && (list.total <= 0 || list.offset < list.total);
+                });
     }
 
     const AlbumList& albums(std::int64_t id) {
@@ -294,6 +358,7 @@ namespace Artists {
     void clear() {
         ++generation;
         details.clear();
+        songLists.clear();
         albumLists.clear();
         mvLists.clear();
         similarLists.clear();

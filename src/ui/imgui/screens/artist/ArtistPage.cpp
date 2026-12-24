@@ -3,11 +3,17 @@
 #include "app/music/Account.h"
 #include "app/music/Artists.h"
 #include "app/player/Player.h"
+#include "app/system/Notices.h"
+#include "ui/imgui/menu/MenuItems.h"
 #include "ui/imgui/panel/Icon.h"
+#include "ui/imgui/panel/NewUi.h"
 #include "ui/imgui/panel/UiCommon.h"
+#include "ui/imgui/panel/UiCursor.h"
 #include "ui/imgui/panel/UiFont.h"
 #include "ui/imgui/panel/UiRender.h"
 #include "ui/imgui/panel/UiSelection.h"
+#include "ui/imgui/panel/UiSound.h"
+#include "ui/imgui/panel/UiState.h"
 #include "ui/imgui/panel/UiTheme.h"
 #include "ui/imgui/panel/UiWidgets.h"
 #include "ui/imgui/screens/account/LoginDialog.h"
@@ -16,9 +22,14 @@
 #include "ui/imgui/screens/shell/MainWindow.h"
 #include "ui/imgui/screens/shell/Page.h"
 #include "ui/imgui/screens/shell/Segments.h"
+#include "ui/imgui/screens/shell/SvgIcon.h"
+#include "ui/imgui/screens/theme/ThemeEffects.h"
+
+#include "imgui.h"
 
 #include <algorithm>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace ArtistPage {
@@ -40,8 +51,51 @@ namespace ArtistPage {
         constexpr float ABOUT_GAP = 12.0f;
         constexpr float LOAD_AHEAD = 600.0f;
         constexpr float STAT_SPACE = 16.0f;
+        constexpr float SORT_SIZE = Segments::HEIGHT;
+        constexpr float SORT_GAP = 8.0f;
+        constexpr const char* SORT_MENU = "artist#sort#menu";
 
-        int tab = TAB_SONGS;
+        struct View {
+            int tab = TAB_SONGS;
+            Artists::SongSort sort = Artists::SongSort::Hot;
+            int playFrame = -1;
+            std::uint64_t queue = 0;
+            unsigned selection = 0;
+        };
+
+        std::unordered_map<std::int64_t, View> views;
+
+        int songCount(const Artists::Detail& detail, const Artists::SongList& songs) {
+            if (!songs.more) {
+                return (int) songs.items.size();
+            }
+            return songs.total > 0 ? songs.total : detail.songCount;
+        }
+
+        void continuePlayAll(View& view, std::int64_t id, const Artists::SongList& songs) {
+            if (view.playFrame < 0) {
+                return;
+            }
+            int frame = ImGui::GetFrameCount();
+            if (view.playFrame < frame - 1 || view.queue != Player::queueRevision() ||
+                view.selection != Player::selectionRevision() || songs.items.empty()) {
+                view.playFrame = -1;
+                return;
+            }
+            view.playFrame = frame;
+            if (songs.loading) {
+                return;
+            }
+            if (!songs.problem.empty()) {
+                view.playFrame = -1;
+                Notices::add(Notices::Kind::Failed, "未能加载全部歌曲，请稍后重试", 3000);
+            } else if (songs.more) {
+                Artists::moreSongs(id, view.sort);
+            } else {
+                view.playFrame = -1;
+                Player::playAll(songs.items);
+            }
+        }
 
         struct About {
             std::int64_t id = 0;
@@ -82,34 +136,53 @@ namespace ArtistPage {
             return x + UiFont::width(number, UiFont::MEDIUM, UiWidgets::TEXT_SMALL) + STAT_SPACE;
         }
 
-        void header(const Artists::Detail& detail, float left, float right, float y, bool blocked) {
-            MusicRows::cover(detail.avatar, left, y, COVER, COVER * 0.5f, Icon::SINGER);
-            float x = left + COVER + TEXT_GAP;
+        void header(View& view, const Artists::Detail& detail, const Artists::SongList& songs, float left, float right,
+                    float y, bool blocked) {
+            constexpr float MULTI_W = 68.0f;
+            float playW = Page::buttonWidth("播放全部", Icon::PLAY);
+            float homeW = detail.userId > 0 ? Page::buttonWidth("个人主页", Icon::USER) : 0.0f;
+            float actionsW = playW + Page::buttonWidth("已关注", Icon::CHECK) + MULTI_W + 2 * BUTTON_GAP;
+            if (homeW > 0.0f) {
+                actionsW += BUTTON_GAP + homeW;
+            }
+            bool compact = right - left < COVER + TEXT_GAP + actionsW;
+            float cover = compact ? 128.0f : COVER;
+            MusicRows::cover(detail.avatar, left, y, cover, cover * 0.5f, Icon::SINGER);
+            float x = left + cover + (compact ? 16.0f : TEXT_GAP);
             float room = std::max(0.0f, right - x);
             UiSelection::textLine(UiFont::fitEnd(detail.name, UiFont::BOLD, TITLE_SIZE, room), x, y, TITLE_H,
-                               UiTheme::textPrimary(), UiFont::BOLD, TITLE_SIZE);
+                                  UiTheme::textPrimary(), UiFont::BOLD, TITLE_SIZE);
             float lineY = y + LINE_Y;
             if (!detail.alias.empty()) {
                 UiSelection::textLine(UiFont::fitEnd(detail.alias, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL, room), x,
-                                   lineY, LINE_H, UiTheme::textSecondary(), UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
+                                      lineY, LINE_H, UiTheme::textSecondary(), UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
                 lineY += LINE_H;
             }
             if (!detail.identity.empty()) {
                 UiSelection::textLine(UiFont::fitEnd(detail.identity, UiFont::MEDIUM, UiWidgets::TEXT_SMALL, room), x,
-                                   lineY, LINE_H, UiTheme::textMuted(), UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
+                                      lineY, LINE_H, UiTheme::textMuted(), UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
                 lineY += LINE_H;
             }
-            float statX = stat("单曲", detail.songCount, x, lineY);
+            float statX = stat("单曲", songCount(detail, songs), x, lineY);
             statX = stat("专辑", detail.albumCount, statX, lineY);
             stat("MV", detail.mvCount, statX, lineY);
             float actionsY = y + COVER - BUTTON_H;
-            const std::string play = "播放全部";
-            float playW = Page::buttonWidth(play, Icon::PLAY);
-            if (Page::button("artist#play", play, x, actionsY, playW, true, blocked || detail.songs.empty(), Icon::PLAY,
-                             BUTTON_H)) {
-                Player::playAll(detail.songs);
+            float cursor = compact ? left : x;
+            bool pending = view.playFrame >= 0;
+            if (Page::button("artist#play", pending ? "取消加载" : "播放全部", cursor, actionsY, playW, true,
+                             blocked || songs.items.empty(), pending ? Icon::CLOSE : Icon::PLAY, BUTTON_H)) {
+                if (pending) {
+                    view.playFrame = -1;
+                } else if (!songs.more) {
+                    Player::playAll(songs.items);
+                } else {
+                    view.playFrame = ImGui::GetFrameCount();
+                    view.queue = Player::queueRevision();
+                    view.selection = Player::selectionRevision();
+                    Artists::moreSongs(detail.id, view.sort);
+                }
             }
-            float cursor = x + playW + BUTTON_GAP;
+            cursor += playW + BUTTON_GAP;
             bool on = detail.followed;
             std::string label = on ? "已关注" : "关注";
             int glyph = on ? Icon::CHECK : Icon::PLUS;
@@ -122,26 +195,80 @@ namespace ArtistPage {
                 }
             }
             cursor += w + BUTTON_GAP;
-            if (tab == TAB_SONGS) {
+            if (view.tab == TAB_SONGS) {
                 SongSelection::entry("artist", cursor, actionsY, blocked, BUTTON_H);
-                cursor += 68 + BUTTON_GAP;
+                cursor += MULTI_W + BUTTON_GAP;
             }
             if (detail.userId > 0) {
-                const std::string home = "个人主页";
-                float homeW = Page::buttonWidth(home, Icon::USER);
-                if (Page::button("artist#home", home, cursor, actionsY, homeW, false, blocked, Icon::USER, BUTTON_H)) {
+                if (Page::button("artist#home", "个人主页", cursor, actionsY, homeW, false, blocked, Icon::USER,
+                                 BUTTON_H)) {
                     MainWindow::showUser(detail.userId);
                 }
             }
         }
 
-        std::vector<Segments::Item> tabItems(const Artists::Detail& detail) {
-            return {{TAB_SONGS, "热门歌曲", Icon::MUSIC, 0, ""},
+        std::vector<Segments::Item> tabItems(const Artists::Detail& detail, const Artists::SongList& songs) {
+            int count = songCount(detail, songs);
+            return {{TAB_SONGS, "歌曲", Icon::MUSIC, 0, count > 0 ? std::to_string(count) : ""},
                     {TAB_ALBUMS, "专辑", Icon::ALBUM, 0,
                      detail.albumCount > 0 ? std::to_string(detail.albumCount) : ""},
                     {TAB_MVS, "MV", Icon::VIDEO, 0, detail.mvCount > 0 ? std::to_string(detail.mvCount) : ""},
                     {TAB_ABOUT, "歌手详情", Icon::INFO, 0, ""},
                     {TAB_SIMILAR, "相似歌手", Icon::USERS, 0, ""}};
+        }
+
+        void chooseSort(View& view, Artists::SongSort next, const std::string& scrollId, float tabsOffset) {
+            if (view.sort == next) {
+                return;
+            }
+            view.sort = next;
+            view.playFrame = -1;
+            if (SongSelection::active()) {
+                SongSelection::toggle(SongSelection::Surface::Page);
+            }
+            if (Page::scrollOffset(scrollId) > tabsOffset) {
+                Page::jumpTo(scrollId, tabsOffset);
+            }
+        }
+
+        void sortButton(View& view, const std::string& scrollId, float tabsOffset, float x, float y, bool blocked) {
+            bool menuOpen = NewUi::menuOwner == SORT_MENU;
+            bool hovered = !blocked && NewUi::hit(x, y, SORT_SIZE, SORT_SIZE);
+            float lit = UiState::motion("artist#sort#hover", hovered || menuOpen ? 1.0f : 0.0f, 18.0f);
+            UiRender::roundRect(x, y, SORT_SIZE, SORT_SIZE, 8.0f, UiTheme::surfaceRaised());
+            if (lit > 0.001f) {
+                UiRender::roundRect(x, y, SORT_SIZE, SORT_SIZE, 8.0f, UiTheme::overlay(Ui::round(16.0f * lit)));
+            }
+            UiRender::outline(x, y, SORT_SIZE, SORT_SIZE, 8.0f, UiTheme::border(UiTheme::outlineSoft()));
+            uint32_t ink = view.sort == Artists::SongSort::Time
+                    ? UiTheme::accentText()
+                    : UiRender::mix(UiTheme::textSecondary(), UiTheme::textPrimary(), lit);
+            ThemeEffects::button("artist#sort", "button", x, y, SORT_SIZE, SORT_SIZE, 8.0f, 0xF, ink, hovered);
+            SvgIcon::draw(SvgIcon::Shape::Sort, x + SORT_SIZE * 0.5f, y + SORT_SIZE * 0.5f, 15.0f, ink);
+            if (hovered) {
+                UiCursor::hand();
+                if (!menuOpen) {
+                    Page::tooltip(view.sort == Artists::SongSort::Time ? "排序：按创建时间" : "排序：按热度", x, y,
+                                  SORT_SIZE, SORT_SIZE);
+                }
+            }
+            if (!blocked && NewUi::click(x, y, SORT_SIZE, SORT_SIZE)) {
+                UiSound::request(UiSound::TICK);
+                NewUi::openMenu(
+                        SORT_MENU,
+                        [&view, scrollId, tabsOffset] {
+                            MenuItems items;
+                            auto option = [&](const char* label, Artists::SongSort sort) {
+                                items.push_back(ActionMenuItem::make(label, 0, [&view, sort, scrollId, tabsOffset] {
+                                                    chooseSort(view, sort, scrollId, tabsOffset);
+                                                })->checkedIf([&view, sort] { return view.sort == sort; }));
+                            };
+                            option("按热度", Artists::SongSort::Hot);
+                            option("按创建时间", Artists::SongSort::Time);
+                            return items;
+                        },
+                        x, y + SORT_SIZE + 6.0f, 136.0f);
+            }
         }
 
         std::vector<MusicGrid::Card> albumCards(const Artists::AlbumList& list) {
@@ -190,11 +317,17 @@ namespace ArtistPage {
     }
 
     void open(std::int64_t id) {
-        tab = TAB_SONGS;
+        views[id] = {};
+        if (NewUi::menuOwner == SORT_MENU) {
+            NewUi::closeMenu();
+        }
         Artists::open(id);
     }
 
     void draw(std::int64_t id) {
+        View& view = views[id];
+        const int tab = view.tab;
+        const Artists::SongSort songSort = view.sort;
         float left = Page::left();
         float right = Page::right();
         float width = right - left;
@@ -202,6 +335,7 @@ namespace ArtistPage {
         float bottom = MainWindow::contentBottom();
         const Artists::Detail& detail = Artists::get(id);
         if (detail.name.empty()) {
+            view.playFrame = -1;
             float h = std::max(MusicGrid::STATUS_H, (bottom - top) * 0.6f);
             if (!detail.problem.empty()) {
                 if (MusicGrid::footer("artist#load", detail.problem, false, false, std::string(), left, right,
@@ -218,6 +352,7 @@ namespace ArtistPage {
         std::vector<MusicGrid::Card> cards;
         bool wide = false;
         float bodyH = 0.0f;
+        const Artists::SongList& songs = Artists::songs(id, songSort);
         const Artists::AlbumList* albums = tab == TAB_ALBUMS ? &Artists::albums(id) : nullptr;
         const Artists::MvList* mvs = tab == TAB_MVS ? &Artists::mvs(id) : nullptr;
         const Artists::Similar* similar = tab == TAB_SIMILAR ? &Artists::similar(id) : nullptr;
@@ -240,10 +375,11 @@ namespace ArtistPage {
             bodyH = (detail.identity.empty() ? 0.0f : ABOUT_LINE + ABOUT_GAP) +
                     std::max<float>(1.0f, (float) lines.size()) * ABOUT_LINE + MusicGrid::END_GAP;
         } else {
-            bodyH = (float) detail.songs.size() * MusicRows::ROW_H + MusicGrid::footerHeight(detail.songs.empty());
+            bool songFooter = songs.loading || songs.more || !songs.problem.empty() || songs.items.empty();
+            bodyH = (float) songs.items.size() * MusicRows::ROW_H + MusicGrid::footerHeight(songFooter);
         }
         float contentH = bodyOffset + bodyH + MainWindow::contentInset();
-        int playingRow = tab == TAB_SONGS ? MusicRows::playingIndex(detail.songs) : -1;
+        int playingRow = tab == TAB_SONGS ? MusicRows::playingIndex(songs.items) : -1;
         std::string scrollId = "artist#" + std::to_string(id) + "#" + std::to_string(tab);
         float safeBottom = bottom - MainWindow::contentInset();
         float viewH = std::max(0.0f, safeBottom - top);
@@ -255,11 +391,23 @@ namespace ArtistPage {
                 MusicRows::prepareLocate("artist#locate", right, safeBottom, canLocate, false, Page::occluded());
         float y = top - scroll.offset;
         if (y + COVER > top) {
-            header(detail, left, right, y, blocked);
+            header(view, detail, songs, left, right, y, blocked);
         }
         float tabsY = y + tabsOffset;
+        if (tab != TAB_SONGS && NewUi::menuOwner == SORT_MENU) {
+            NewUi::closeMenu();
+        }
         if (tabsY + Segments::HEIGHT > top && tabsY < bottom) {
-            tab = Segments::draw("artist", tab, tabItems(detail), left, tabsY, blocked, width);
+            bool showSort = tab == TAB_SONGS;
+            float maxSegW = showSort ? std::max(0.0f, width - SORT_GAP - SORT_SIZE) : width;
+            float segW = 0.0f;
+            view.tab = Segments::draw("artist", tab, tabItems(detail, songs), left, tabsY, blocked, maxSegW, &segW);
+            if (view.tab != tab) {
+                view.playFrame = -1;
+            }
+            if (showSort) {
+                sortButton(view, scrollId, tabsOffset, left + segW + SORT_GAP, tabsY, blocked);
+            }
         }
         float bodyY = y + bodyOffset;
         if (albums != nullptr || mvs != nullptr || similar != nullptr) {
@@ -292,8 +440,8 @@ namespace ArtistPage {
             float lineY = bodyY;
             if (!detail.identity.empty()) {
                 UiSelection::textLine(UiFont::fitEnd(detail.identity, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL, width),
-                                   left, lineY, ABOUT_LINE, UiTheme::textPrimary(), UiFont::MEDIUM,
-                                   UiWidgets::TEXT_CONTROL);
+                                      left, lineY, ABOUT_LINE, UiTheme::textPrimary(), UiFont::MEDIUM,
+                                      UiWidgets::TEXT_CONTROL);
                 lineY += ABOUT_LINE + ABOUT_GAP;
             }
             const std::vector<std::string>& lines = aboutLines(detail, width);
@@ -301,7 +449,8 @@ namespace ArtistPage {
                 UiRender::textLine("暂无歌手介绍", left, lineY, ABOUT_LINE, UiTheme::textMuted(), UiFont::MEDIUM,
                                    UiWidgets::TEXT_CONTROL);
             }
-            UiSelection::paragraph(lines, left, lineY, ABOUT_LINE, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL, detail.brief);
+            UiSelection::paragraph(lines, left, lineY, ABOUT_LINE, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL,
+                                   detail.brief);
             for (size_t i = 0; i < lines.size(); i++) {
                 float rowY = lineY + (float) i * ABOUT_LINE;
                 if (rowY + ABOUT_LINE >= top && rowY <= bottom) {
@@ -310,16 +459,19 @@ namespace ArtistPage {
                 }
             }
         } else {
-            MusicRows::songs("artist#" + std::to_string(detail.id), detail.songs, left, bodyY, width, top, bottom,
-                             blocked || locate.hovered);
-            if (detail.songs.empty()) {
-                if (MusicGrid::footer("artist#songs", detail.problem, detail.loading, true, "还没有歌曲", left, right,
-                                      bodyY, blocked)) {
-                    Artists::open(id);
-                }
+            MusicRows::songs("artist#" + std::to_string(detail.id) + "#" + std::to_string((int) songSort), songs.items,
+                             left, bodyY, width, top, bottom, blocked || locate.hovered);
+            if (SongSelection::loading(songs.more, !songs.problem.empty()) && !songs.loading) {
+                Artists::moreSongs(id, songSort);
+            }
+            float footY = bodyY + (float) songs.items.size() * MusicRows::ROW_H;
+            if (MusicGrid::footer("artist#songs", songs.problem, songs.loading || songs.more, songs.items.empty(),
+                                  "还没有歌曲", left, right, footY, blocked)) {
+                Artists::moreSongs(id, songSort);
             }
         }
         scroll.end();
+        continuePlayAll(view, id, songs);
         if (MusicRows::drawLocate(locate, Page::occluded())) {
             Page::scrollTo(scrollId,
                            MusicRows::locateTarget(bodyOffset, playingRow, MusicRows::ROW_H, viewH, maxScroll));
@@ -328,7 +480,9 @@ namespace ArtistPage {
         if (scroll.offset + (bottom - top) <= contentH - LOAD_AHEAD) {
             return;
         }
-        if (albums != nullptr && albums->more && !albums->loading && albums->problem.empty()) {
+        if (tab == TAB_SONGS && songs.more && !songs.loading && songs.problem.empty()) {
+            Artists::moreSongs(id, songSort);
+        } else if (albums != nullptr && albums->more && !albums->loading && albums->problem.empty()) {
             Artists::moreAlbums(id);
         } else if (mvs != nullptr && mvs->more && !mvs->loading && mvs->problem.empty()) {
             Artists::moreMvs(id);
