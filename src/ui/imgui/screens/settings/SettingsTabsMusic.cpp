@@ -16,6 +16,7 @@
 #include "ui/imgui/screens/lyrics/LyricsView.h"
 #include "ui/imgui/screens/shell/FileDialog.h"
 #include "ui/imgui/value/Bind.h"
+#include "ui/imgui/widget/SwatchWidget.h"
 #include "ui/imgui/widget/TextFieldWidget.h"
 
 #include <algorithm>
@@ -90,6 +91,33 @@ namespace SettingsScreen::detail {
                 }
             }
         };
+
+        void desktopLyricsColorRow(float y, bool blocked) {
+            static const auto played = Bind::color("settings#desktopPlayedColor", DesktopLyrics::playedColor,
+                                                   DesktopLyrics::setPlayedColor);
+            static const auto unplayed = Bind::color("settings#desktopUnplayedColor", DesktopLyrics::unplayedColor,
+                                                     DesktopLyrics::setUnplayedColor);
+            float right = Page::controlRight();
+            auto swatch = [&](const std::string& label, const std::shared_ptr<ColorBinding>& color, uint32_t fallback) {
+                color->resetTo(fallback);
+                color->opaque = true;
+                float x = right - 15.0f;
+                float left = x - 8.0f - UiFont::width(label, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
+                UiRender::textLine(label, left, y, Page::ROW_H, UiTheme::textMuted(), UiFont::MEDIUM,
+                                   UiWidgets::TEXT_CONTROL);
+                SwatchWidget widget(color);
+                widget.swatchAt(x, y + Page::SWATCH_Y)
+                        .picker(x - 214.0f - 12.0f, y - 120.0f)
+                        .hoverRing()
+                        .block(blocked);
+                widget.paint();
+                UiRender::outline(x, y + Page::SWATCH_Y, 15.0f, 15.0f, 5.0f, UiTheme::border(UiTheme::outlineSoft()));
+                right = left - 18.0f;
+            };
+            swatch("未播", unplayed, DesktopLyrics::defaultUnplayedColor());
+            swatch("已播", played, DesktopLyrics::defaultPlayedColor());
+            Page::label("桌面歌词颜色", y, std::max(0.0f, right - Page::labelX()), blocked);
+        }
 
         const char* effectKeywords(const char* key) {
             std::string_view sv(key);
@@ -443,6 +471,12 @@ namespace SettingsScreen::detail {
                                        "字体 滚动 font scroll"),
                              Row::font("settings#motionFont", "动态歌词字体", UiFont::LYRIC_MOTION,
                                        "字体 动态 font motion"),
+                             Row::font("settings#desktopFont", "桌面歌词字体", UiFont::LYRIC_DESKTOP,
+                                       "字体 桌面歌词 font desktop", [] { return DesktopLyrics::supported(); }),
+                             Row::custom("settings#desktopColor", "桌面歌词颜色",
+                                         "桌面歌词 颜色 配色 已播 未播 高亮 color swatch desktop",
+                                         desktopLyricsColorRow, RowKind::Color,
+                                         [] { return DesktopLyrics::supported(); }),
                      };
                  }},
                 {"lyrics.scroll", "滚动歌词效果",

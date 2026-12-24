@@ -86,8 +86,7 @@ namespace SettingsScreen::spec {
         std::string controlId = row.id;
         std::string text = row.label;
         row.draw = [controlId, text, slot](float y, bool blocked) {
-            ::Page::label(text, y);
-            detail::fontRow(controlId, slot, y, blocked);
+            detail::fontRow(controlId, text, slot, y, blocked);
         };
         return row;
     }

@@ -41,7 +41,7 @@ namespace SettingsScreen::detail {
     bool toggle(const std::string& id, std::function<bool()> read, std::function<void(bool)> write, float rowY,
                 bool blocked);
     bool action(const std::string& id, const std::string& text, int glyph, float rowY, bool blocked);
-    void fontRow(const std::string& id, int slot, float rowY, bool blocked);
+    void fontRow(const std::string& id, const std::string& label, int slot, float rowY, bool blocked);
     bool configFlag(const char* key, bool fallback);
     void setConfigFlag(const char* key, bool on);
     void qualitySelect(bool download, float y, bool blocked, float width);

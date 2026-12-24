@@ -157,15 +157,21 @@ namespace SettingsScreen {
                                 Page::FIELD_H);
         }
 
-        void fontRow(const std::string& id, int slot, float rowY, bool blocked) {
+        void fontRow(const std::string& id, const std::string& label, int slot, float rowY, bool blocked) {
             const std::string choose = "选择";
             float w = Page::buttonWidth(choose);
             float x = Page::controlRight() - w;
-            std::string text =
-                    UiFont::fitEnd(LyricFonts::label(slot), UiFont::MEDIUM, UiWidgets::TEXT_CONTROL, WIDE_FIELD);
+            float right = x - LABEL_GAP;
+            Page::label(label, rowY, std::max(0.0f, right - Page::labelX()), blocked);
+            float room = std::clamp(right - afterLabel(label), 0.0f, WIDE_FIELD);
+            std::string name = LyricFonts::label(slot);
+            std::string text = UiFont::fitEnd(name, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL, room);
             float textW = UiFont::width(text, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
-            UiRender::textLine(text, x - 10.0f - textW, rowY, Page::ROW_H, UiTheme::textMuted(), UiFont::MEDIUM,
+            UiRender::textLine(text, right - textW, rowY, Page::ROW_H, UiTheme::textMuted(), UiFont::MEDIUM,
                                UiWidgets::TEXT_CONTROL);
+            if (!blocked && name != text && NewUi::hit(right - textW, rowY, textW, Page::ROW_H)) {
+                Page::tooltip(name, right - textW, rowY, textW, Page::ROW_H);
+            }
             if (Page::button(id, choose, x, rowY + Page::FIELD_Y, w, false, blocked, 0, Page::FIELD_H)) {
                 FontPicker::open(slot);
             }

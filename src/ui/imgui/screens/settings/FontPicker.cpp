@@ -218,7 +218,7 @@ namespace FontPicker {
                 bool selected = holds(family);
                 if (row("fontPicker#family#" + std::to_string(index), family.name, x, rowY, rowW, selected, inside) &&
                     !selected) {
-                    int preferred = uiMode ? UI_HEFT : (slot == UiFont::LYRIC_SCROLL ? SCROLL_HEFT : MOTION_HEFT);
+                    int preferred = uiMode ? UI_HEFT : (slot == UiFont::LYRIC_MOTION ? MOTION_HEFT : SCROLL_HEFT);
                     const FontCatalog::Style* style = FontCatalog::pick(family, preferred);
                     if (style != nullptr) {
                         choose(family, *style);
@@ -282,8 +282,10 @@ namespace FontPicker {
         }
 
         void body(float x, float y, float w, float h) {
-            const char* heading =
-                    uiMode ? "界面字体" : (slot == UiFont::LYRIC_SCROLL ? "滚动歌词字体" : "动态歌词字体");
+            const char* heading = uiMode            ? "界面字体"
+                    : slot == UiFont::LYRIC_SCROLL  ? "滚动歌词字体"
+                    : slot == UiFont::LYRIC_DESKTOP ? "桌面歌词字体"
+                                                    : "动态歌词字体";
             if (Dialog::header(DIALOG, heading, x, y, w)) {
                 return;
             }
@@ -311,7 +313,7 @@ namespace FontPicker {
             UiRender::roundRect(left, previewY, width, PREVIEW_H, Dialog::FIELD_RADIUS, UiTheme::surfaceSunken());
             int family = UiFont::PREVIEW;
             if (picked.file.empty()) {
-                family = uiMode ? UiFont::MEDIUM : (slot == UiFont::LYRIC_SCROLL ? UiFont::STRONG : UiFont::SERIF);
+                family = uiMode ? UiFont::MEDIUM : (slot == UiFont::LYRIC_MOTION ? UiFont::SERIF : UiFont::STRONG);
             }
             std::string sample = UiFont::fitEnd(SAMPLE, family, PREVIEW_SIZE, width - 32.0f);
             float sampleW = UiFont::width(sample, family, PREVIEW_SIZE);
