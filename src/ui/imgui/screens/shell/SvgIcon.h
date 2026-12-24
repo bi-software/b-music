@@ -25,6 +25,7 @@ namespace SvgIcon {
         VolumeHigh,
         VolumeLow,
         VolumeMute,
+        Equalizer,
         Quality,
         ChevronDown,
         ChevronUp,

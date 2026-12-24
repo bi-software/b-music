@@ -1,5 +1,6 @@
 #include "app/player/AudioOutput.h"
 #include "app/player/AudioPulse.h"
+#include "app/player/Equalizer.h"
 #include "app/player/MediaSession.h"
 
 #include <miniaudio.h>
@@ -335,6 +336,8 @@ namespace AudioOutput {
         std::mutex sourceLock;
         std::shared_ptr<MediaSession> source;
         std::atomic<float> volume{1.0f};
+        Equalizer::Processor equalizer;
+        Equalizer::Settings eqSettings;
         std::atomic<bool> fade{false};
         std::atomic<bool> balance{false};
         std::atomic<double> speed{1.0};
@@ -581,6 +584,7 @@ namespace AudioOutput {
         }
 
         void resetLevels() {
+            equalizer.reset();
             gain = 0.0f;
             balanceGain = 1.0f;
             balancePower = 0.0f;
@@ -692,6 +696,7 @@ namespace AudioOutput {
                     mainLag = 0.0;
                 } else {
                     if (session != stretchOwner || session->seeks() != stretchSeeks) {
+                        equalizer.reset();
                         mainStretch.reset();
                         stretchOwner = session;
                         stretchSeeks = session->seeks();
@@ -745,6 +750,7 @@ namespace AudioOutput {
                 samples[i * 2 + 1] += tail[(tailAt + i) * 2 + 1] * level;
             }
             tailAt += rest;
+            equalizer.process(samples, (int) frameCount, (int) rate, eqSettings);
         }
     }
 
@@ -898,6 +904,11 @@ namespace AudioOutput {
             outgoingLane.reset();
         }
         return !outgoing;
+    }
+
+    void setEqualizer(const Equalizer::Settings& settings) {
+        std::lock_guard<std::mutex> guard(sourceLock);
+        eqSettings = settings;
     }
 
     void setVolume(float value) {
