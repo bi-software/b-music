@@ -539,7 +539,8 @@ namespace FontPicker {
         bool no = Page::button("lyricPrompt#no", "否", x + w - 142.0f, y + 48.0f, 58.0f, false, blocked, 0, 28.0f);
         bool yes = Page::button("lyricPrompt#yes", "是", x + w - 76.0f, y + 48.0f, 58.0f, true, blocked, 0, 28.0f);
         if (prompt.remaining > 0.0f) {
-            UiRender::rect(x + 10.0f, y + h - 2.0f, (w - 20.0f) * prompt.remaining, 2.0f, UiTheme::accent());
+            float barWidth = (w - 20.0f) * prompt.remaining;
+            UiRender::rect(x + w - 10.0f - barWidth, y + h - 3.0f, barWidth, 2.0f, UiTheme::accent());
         }
         if (yes || no) {
             prompt.leave = now;
