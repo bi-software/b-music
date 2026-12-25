@@ -79,10 +79,9 @@ namespace MusicRows {
         constexpr float BADGE_CUT_R = 5.02f;
 
         constexpr float BADGE_FONT_MIN = 8.0f;
-        constexpr float CROWN_SIZE = 13.0f;
-        constexpr float CROWN_WIDTH = 12.0f;
-        constexpr float CROWN_STROKE = 1.2f;
-        constexpr float TAG_GAP = 8.0f;
+        constexpr float CROWN_SIZE = 10.0f;
+        constexpr float CROWN_WIDTH = 10.0f;
+        constexpr float TAG_GAP = 7.0f;
         constexpr float MIN_TITLE = 3.0f * UiWidgets::TEXT_BODY;
 
         // Cloud disk items and podcast programs are permanently marked Exempt with session 0.
@@ -101,9 +100,9 @@ namespace MusicRows {
         }
 
         void crown(float x, float centerY) {
-            SvgIcon::draw(SvgIcon::Shape::Crown, x + CROWN_WIDTH * 0.5f, centerY, CROWN_SIZE,
-                          UiTheme::isLight() ? UiRender::color(158, 108, 36) : UiRender::color(232, 194, 128), false,
-                          CROWN_STROKE);
+            SvgIcon::draw(SvgIcon::Shape::Sparkle, x + CROWN_WIDTH * 0.5f, centerY, CROWN_SIZE,
+                          UiTheme::isLight() ? UiRender::color(179, 134, 50, 235) : UiRender::color(226, 195, 132, 235),
+                          true);
         }
 
         int badgeFamily(const std::string& count) {
@@ -289,11 +288,6 @@ namespace MusicRows {
         row.key = "song#" + std::to_string(song.id);
         row.cover = song.cover;
         row.title = song.name;
-        if (song.mvId > 0) {
-            row.badge = "MV";
-            row.accent = true;
-            row.mvLink = song.mvId;
-        }
         row.note = song.translation;
         row.detail = song.artists;
         row.artistIds = song.artistIds;

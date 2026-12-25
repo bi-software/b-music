@@ -259,8 +259,8 @@ namespace Page {
             if (compact) {
                 float crown = crownSize();
                 float cursor = left + (w - crownContent(level)) * 0.5f;
-                SvgIcon::draw(SvgIcon::Shape::Crown, cursor + crown * CROWN_INK * 0.5f, top + plateH * 0.5f, crown, dark,
-                              false, CROWN_STROKE);
+                SvgIcon::draw(SvgIcon::Shape::Sparkle, cursor + crown * CROWN_INK * 0.5f, top + plateH * 0.5f, crown,
+                              dark, true);
                 if (!level.empty()) {
                     UiRender::textLine(level, cursor + crown * CROWN_INK + CROWN_GAP, top, plateH, dark, UiFont::STRONG,
                                        CROWN_TEXT);

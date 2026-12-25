@@ -59,6 +59,7 @@ namespace SvgIcon {
         PictureInPicture,
         Gauge,
         Crown,
+        Sparkle,
         Download,
         Check,
         Sort
