@@ -30,6 +30,7 @@
 #include "ui/imgui/panel/UiState.h"
 #include "ui/imgui/panel/UiTheme.h"
 #include "ui/imgui/panel/UiWidgets.h"
+#include "ui/imgui/theme/ThemeStyle.h"
 
 #include "imgui.h"
 
@@ -57,8 +58,12 @@ namespace PlaylistPage {
         constexpr float ABOUT_LINE = 20.0f;
         constexpr size_t ABOUT_FOLDED = 2;
         constexpr float ACTIONS_GAP = 18.0f;
+        constexpr float ACTIONS_WRAP_GAP = 10.0f;
         constexpr float BUTTON_H = 30.0f;
         constexpr float BUTTON_GAP = 10.0f;
+        constexpr float BUTTON_ROW_GAP = 8.0f;
+        constexpr float MULTI_W = 68.0f;
+        constexpr float ACTION_SPEED = 18.0f;
         constexpr float PLAYS_H = 20.0f;
         constexpr float PLAYS_INSET = 8.0f;
         constexpr float TABS_GAP = 24.0f;
@@ -91,9 +96,48 @@ namespace PlaylistPage {
             bool held = false;
         };
 
+        enum ActionId { ACT_PLAY, ACT_SUBSCRIBE, ACT_DOWNLOAD, ACT_SHARE, ACT_MULTI, ACT_COUNT };
+
+        struct ActionButton {
+            ActionId id = ACT_PLAY;
+            std::string label;
+            int glyph = 0;
+            float width = 0.0f;
+            float targetX = 0.0f;
+            float targetY = 0.0f;
+            float x = 0.0f;
+            float y = 0.0f;
+            bool disabled = false;
+            bool subscribed = false;
+        };
+
+        struct ButtonPosition {
+            bool active = false;
+            float x = 0.0f;
+            float y = 0.0f;
+        };
+
+        struct ActionAnim {
+            std::int64_t id = 0;
+            unsigned fonts = 0;
+            int lastFrame = -10;
+            ButtonPosition buttons[ACT_COUNT];
+        };
+
+        struct HeaderLayout {
+            float x = 0.0f;
+            float room = 0.0f;
+            bool foldable = false;
+            bool folded = false;
+            size_t shown = 0;
+            float height = COVER;
+            std::vector<ActionButton> actions;
+        };
+
         int tab = TAB_SONGS;
         Finder finder;
         About about;
+        ActionAnim actionAnim;
         std::unordered_set<std::int64_t> unfolded;
         std::int64_t locatingPlaylist = 0;
         std::int64_t locatingSong = 0;
@@ -172,45 +216,157 @@ namespace PlaylistPage {
                                UiWidgets::TEXT_SMALL);
         }
 
-        void actions(const Playlists::Detail& detail, float x, float y, bool blocked) {
-            const std::string play = "播放全部";
-            float playW = Page::buttonWidth(play, Icon::PLAY);
-            if (Page::button("playlist#play", play, x, y, playW, true, blocked || detail.tracks.empty(), Icon::PLAY,
-                             BUTTON_H)) {
-                Player::playAll(detail.tracks);
+        void positionActions(HeaderLayout& layout, std::int64_t id, float aboutEnd) {
+            constexpr float pitch = BUTTON_H + BUTTON_ROW_GAP;
+            int frame = ImGui::GetFrameCount();
+            bool animate = !UiState::frozen() && ThemeStyle::animations() && actionAnim.id == id &&
+                    actionAnim.fonts == UiFont::generation() && frame - actionAnim.lastFrame <= 2;
+            auto& actions = layout.actions;
+            for (size_t first = 0; first < actions.size();) {
+                size_t end = first + 1;
+                while (end < actions.size() && actions[end].targetY == actions[first].targetY) {
+                    end++;
+                }
+                const ActionButton& last = actions[end - 1];
+                float spare = std::max(0.0f, layout.room - last.targetX - last.width);
+                for (size_t i = first; i < end; i++) {
+                    ActionButton& item = actions[i];
+                    const ButtonPosition& old = actionAnim.buttons[item.id];
+                    float fromX = animate && old.active ? old.x : item.targetX;
+                    float fromY = animate && old.active ? std::max(item.targetY, old.y) : item.targetY;
+                    float right = item.targetX + spare;
+                    item.x = UiRender::approach(std::min(fromX, right), item.targetX, ACTION_SPEED);
+                    item.y = UiRender::approach(fromY, item.targetY, ACTION_SPEED);
+                    // A returning button can slide underneath its neighbours only while it has a free row.
+                    for (size_t j = first; j < i; j++) {
+                        const ActionButton& prev = actions[j];
+                        float left = prev.x + prev.width + BUTTON_GAP;
+                        if (end == actions.size() && fromY >= prev.y + pitch && item.x < left - BUTTON_GAP * 0.5f) {
+                            item.y = std::max(item.y, prev.y + pitch);
+                        } else {
+                            item.x = std::max(item.x, left);
+                        }
+                    }
+                }
+                first = end;
             }
-            float cursor = x + playW + BUTTON_GAP;
+
+            ActionAnim next;
+            next.id = id;
+            next.fonts = UiFont::generation();
+            next.lastFrame = frame;
+            float bottom = 0.0f;
+            // Keep lower rows in place when the window is resized again during the transition.
+            for (size_t i = actions.size(); i-- > 0;) {
+                ActionButton& item = actions[i];
+                for (size_t j = i + 1; j < actions.size(); j++) {
+                    const ActionButton& below = actions[j];
+                    if (below.targetY > item.targetY && item.x < below.x + below.width + BUTTON_GAP &&
+                        below.x < item.x + item.width + BUTTON_GAP) {
+                        item.y = std::min(item.y, below.y - pitch);
+                    }
+                }
+                next.buttons[item.id] = {true, item.x, item.y};
+                bottom = std::max(bottom, item.y + BUTTON_H);
+            }
+            if (!UiState::frozen()) {
+                actionAnim = next;
+            }
+            float gap = std::max(ACTIONS_WRAP_GAP, ACTIONS_GAP - (bottom - BUTTON_H));
+            float top = std::max(COVER - bottom, aboutEnd + gap);
+            layout.height = top + bottom;
+            for (ActionButton& item : actions) {
+                item.y += top;
+            }
+        }
+
+        HeaderLayout layoutHeader(const Playlists::Detail& detail, float left, float right) {
+            HeaderLayout layout;
+            layout.x = left + COVER + TEXT_GAP;
+            layout.room = std::max(0.0f, right - layout.x);
+            const std::vector<std::string>& lines = aboutLines(detail, layout.room);
+            layout.foldable = lines.size() > ABOUT_FOLDED;
+            layout.folded = layout.foldable && unfolded.count(detail.id) == 0;
+            layout.shown = layout.folded ? ABOUT_FOLDED : lines.size();
+            float aboutEndRel = lines.empty() ? CREATOR_Y + CREATOR_H
+                                              : ABOUT_Y + (float) layout.shown * ABOUT_LINE +
+                            (layout.foldable && !layout.folded ? ABOUT_LINE : 0.0f);
+
+            layout.actions.reserve(ACT_COUNT);
+            auto add = [&](ActionId id, const char* label, int glyph) -> ActionButton& {
+                ActionButton& item = layout.actions.emplace_back();
+                item.id = id;
+                item.label = label;
+                item.glyph = glyph;
+                item.width = id == ACT_MULTI ? MULTI_W : Page::buttonWidth(item.label, glyph);
+                return item;
+            };
+            add(ACT_PLAY, "播放全部", Icon::PLAY).disabled = detail.tracks.empty();
             bool mine =
                     Library::owns(detail.id) || (Account::signedIn() && detail.creatorId == Account::profile().userId);
             if (!mine) {
                 bool on = Library::subscribes(detail.id);
-                std::string label = on ? "已收藏" : "收藏";
-                int glyph = on ? Icon::CHECK : Icon::FOLDER_PLUS;
-                float w = Page::buttonWidth(label, glyph);
-                if (Page::button("playlist#subscribe", label, cursor, y, w, false, blocked, glyph, BUTTON_H)) {
-                    if (!Account::signedIn()) {
-                        LoginDialog::open();
-                    } else {
-                        Library::subscribe({detail.id, detail.name, detail.cover}, !on);
-                    }
+                add(ACT_SUBSCRIBE, on ? "已收藏" : "收藏", on ? Icon::CHECK : Icon::FOLDER_PLUS).subscribed = on;
+            }
+            add(ACT_DOWNLOAD, "下载全部", Icon::DOWNLOAD).disabled = detail.tracks.empty();
+            add(ACT_SHARE, "分享", Icon::SHARE);
+            if (tab == TAB_SONGS && !detail.tracks.empty()) {
+                add(ACT_MULTI, "多选", Icon::CHECK);
+            }
+
+            float cursorX = 0.0f;
+            int row = 0;
+            for (ActionButton& item : layout.actions) {
+                if (cursorX > 0.0f && cursorX + item.width > layout.room) {
+                    cursorX = 0.0f;
+                    row++;
                 }
-                cursor += w + BUTTON_GAP;
+                item.targetX = cursorX;
+                item.targetY = (float) row * (BUTTON_H + BUTTON_ROW_GAP);
+                cursorX += item.width + BUTTON_GAP;
             }
-            const std::string download = "下载全部";
-            float downloadW = Page::buttonWidth(download, Icon::DOWNLOAD);
-            if (Page::button("playlist#download", download, cursor, y, downloadW, false,
-                             blocked || detail.tracks.empty(), Icon::DOWNLOAD, BUTTON_H)) {
-                Downloads::add(detail.tracks);
-            }
-            cursor += downloadW + BUTTON_GAP;
-            const std::string share = "分享";
-            float shareW = Page::buttonWidth(share, Icon::SHARE);
-            if (tab == TAB_SONGS && cursor + shareW + BUTTON_GAP + 68 <= Page::right() && !detail.tracks.empty()) {
-                SongSelection::entry("playlist", cursor + shareW + BUTTON_GAP, y, blocked, BUTTON_H);
-            }
-            if (Page::button("playlist#share", share, cursor, y, shareW, false, blocked, Icon::SHARE, BUTTON_H)) {
-                MusicMenus::share(Share::Kind::Playlist, detail.id, detail.name, detail.creator, detail.cover, cursor,
-                                  y + BUTTON_H + 4.0f);
+            positionActions(layout, detail.id, aboutEndRel);
+            return layout;
+        }
+
+        void drawActions(const Playlists::Detail& detail, const HeaderLayout& layout, float headerY, bool blocked) {
+            for (int i = (int) layout.actions.size() - 1; i >= 0; --i) {
+                const ActionButton& item = layout.actions[(size_t) i];
+                float bx = layout.x + item.x;
+                float by = headerY + item.y;
+                switch (item.id) {
+                    case ACT_PLAY:
+                        if (Page::button("playlist#play", item.label, bx, by, item.width, true,
+                                         blocked || item.disabled, item.glyph, BUTTON_H)) {
+                            Player::playAll(detail.tracks);
+                        }
+                        break;
+                    case ACT_SUBSCRIBE:
+                        if (Page::button("playlist#subscribe", item.label, bx, by, item.width, false, blocked,
+                                         item.glyph, BUTTON_H)) {
+                            if (!Account::signedIn()) {
+                                LoginDialog::open();
+                            } else {
+                                Library::subscribe({detail.id, detail.name, detail.cover}, !item.subscribed);
+                            }
+                        }
+                        break;
+                    case ACT_DOWNLOAD:
+                        if (Page::button("playlist#download", item.label, bx, by, item.width, false,
+                                         blocked || item.disabled, item.glyph, BUTTON_H)) {
+                            Downloads::add(detail.tracks);
+                        }
+                        break;
+                    case ACT_SHARE:
+                        if (Page::button("playlist#share", item.label, bx, by, item.width, false, blocked, item.glyph,
+                                         BUTTON_H)) {
+                            MusicMenus::share(Share::Kind::Playlist, detail.id, detail.name, detail.creator,
+                                              detail.cover, bx, by + BUTTON_H + 4.0f);
+                        }
+                        break;
+                    case ACT_MULTI: SongSelection::entry("playlist", bx, by, blocked, BUTTON_H); break;
+                    default: break;
+                }
             }
         }
 
@@ -229,21 +385,14 @@ namespace PlaylistPage {
             return false;
         }
 
-        float header(const Playlists::Detail& detail, float left, float right, float y, bool draw, bool blocked) {
-            float x = left + COVER + TEXT_GAP;
-            float room = std::max(0.0f, right - x);
+        void drawHeader(const Playlists::Detail& detail, const HeaderLayout& layout, float left, float right, float y,
+                        bool blocked) {
+            float x = layout.x;
+            float room = layout.room;
             const std::vector<std::string>& lines = aboutLines(detail, room);
-            bool foldable = lines.size() > ABOUT_FOLDED;
-            bool folded = foldable && unfolded.count(detail.id) == 0;
-            size_t shown = folded ? ABOUT_FOLDED : lines.size();
-            float aboutEnd = lines.empty()
-                    ? y + CREATOR_Y + CREATOR_H
-                    : y + ABOUT_Y + (float) shown * ABOUT_LINE + (foldable && !folded ? ABOUT_LINE : 0.0f);
-            float actionsY = std::max(y + COVER - BUTTON_H, aboutEnd + ACTIONS_GAP);
-            float height = std::max(COVER, actionsY + BUTTON_H - y);
-            if (!draw) {
-                return height;
-            }
+            bool foldable = layout.foldable;
+            bool folded = layout.folded;
+            size_t shown = layout.shown;
             MusicRows::cover(detail.cover, left, y, COVER, COVER_RADIUS, Icon::LIST_MUSIC);
             plays(detail, left, y);
             UiSelection::textLine(UiFont::fitEnd(titleOf(detail), UiFont::BOLD, TITLE_SIZE, room), x, y, TITLE_H,
@@ -304,8 +453,7 @@ namespace PlaylistPage {
             if (foldable && !folded && toggle("收起", x, y + ABOUT_Y + (float) shown * ABOUT_LINE, blocked)) {
                 unfolded.erase(detail.id);
             }
-            actions(detail, x, actionsY, blocked);
-            return height;
+            drawActions(detail, layout, y, blocked);
         }
 
         bool editable(const Playlists::Detail& detail) {
@@ -814,6 +962,7 @@ namespace PlaylistPage {
     void open(std::int64_t id) {
         tab = TAB_SONGS;
         draft.id = 0;
+        actionAnim = {};
         locatingPlaylist = 0;
         locatingSong = 0;
         finder = Finder();
@@ -849,12 +998,13 @@ namespace PlaylistPage {
             }
             return;
         }
-        float headerH = header(detail, left, right, 0.0f, false, true);
-        float tabsOffset = headerH + TABS_GAP;
-        float bodyOffset = tabsOffset + Segments::HEIGHT + LIST_GAP;
-        if (tab == TAB_EDIT && !editable(detail)) {
+        if (finder.wanted || (tab == TAB_EDIT && !editable(detail))) {
             tab = TAB_SONGS;
         }
+        HeaderLayout headerLayout = layoutHeader(detail, left, right);
+        float headerH = headerLayout.height;
+        float tabsOffset = headerH + TABS_GAP;
+        float bodyOffset = tabsOffset + Segments::HEIGHT + LIST_GAP;
         if (finder.id != id) {
             bool wanted = finder.wanted;
             finder = Finder();
@@ -864,7 +1014,6 @@ namespace PlaylistPage {
         }
         if (finder.wanted) {
             finder.wanted = false;
-            tab = TAB_SONGS;
             UiInput::focus(FIND_INPUT, FIND_LIMIT);
             UiInput::selectAll(FIND_INPUT);
             std::string key = "playlist#" + std::to_string(id) + "#" + std::to_string(tab);
@@ -935,7 +1084,7 @@ namespace PlaylistPage {
                 MusicRows::prepareLocate("playlist#locate", right, safeBottom, canLocate, locating, Page::occluded());
         float y = top - scroll.offset;
         if (y + headerH > top) {
-            header(detail, left, right, y, true, blocked);
+            drawHeader(detail, headerLayout, left, right, y, blocked);
         }
         float tabsY = y + tabsOffset;
         if (tabsY + Segments::HEIGHT > top && tabsY < bottom) {
