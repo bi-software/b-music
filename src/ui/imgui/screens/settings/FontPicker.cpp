@@ -23,6 +23,7 @@
 #include <chrono>
 #include <cmath>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace FontPicker {
@@ -54,6 +55,8 @@ namespace FontPicker {
         int slot = 0;
         bool uiMode = false;
         LyricFonts::Choice picked;
+        std::string removeFile;
+        std::string removeName;
         std::vector<int> shown;
         std::string builtQuery;
         bool built = false;
@@ -162,7 +165,7 @@ namespace FontPicker {
 
         void importFont() {
             FileDialog::openFiles("导入 TTF 字体", {{"TrueType 字体", {"ttf"}}}, false, [id = session](const auto& paths) {
-                if (id != session || !Dialog::isOpen(DIALOG)) {
+                if (id != session || !Dialog::isOpen(DIALOG) || !removeFile.empty()) {
                     return;
                 }
                 std::string error;
@@ -266,7 +269,14 @@ namespace FontPicker {
                 int index = shown[(size_t) (i - (leading ? 1 : 0))];
                 const FontCatalog::Family& family = all[(size_t) index];
                 bool selected = holds(family);
-                if (row("fontPicker#family#" + std::to_string(index), family.name, x, rowY, rowW, selected, inside) &&
+                float nameW = family.imported ? rowW - ROW : rowW;
+                if (family.imported && Page::iconButton("fontPicker#remove#" + std::to_string(index), Icon::TRASH,
+                                                        "删除导入字体", x + nameW, rowY + 1.0f, !inside)) {
+                    removeFile = family.styles.front().file;
+                    removeName = family.name + " · " + family.styles.front().name;
+                    UiState::keepAnimating();
+                }
+                if (row("fontPicker#family#" + std::to_string(index), family.name, x, rowY, nameW, selected, inside) &&
                     !selected) {
                     const FontCatalog::Style* style = FontCatalog::pick(family, preferredWeight());
                     if (style != nullptr) {
@@ -330,7 +340,75 @@ namespace FontPicker {
             thumb(styleLane, x + w - 3.0f, y, LIST_H, content);
         }
 
+        LyricFonts::Choice currentChoice() {
+            if (!uiMode) {
+                return LyricFonts::current(slot);
+            }
+            auto current = ThemeFonts::userFont();
+            return {current.name, current.style, current.file, current.face, current.weight};
+        }
+
+        void confirmRemoval(float x, float y, float w, float h) {
+            if (Dialog::header(DIALOG, "删除导入字体？", x, y, w)) {
+                return;
+            }
+            auto ui = ThemeFonts::userFont();
+            bool resetUi = ui.file == removeFile || ui.boldFile == removeFile;
+            std::string affected = resetUi ? "界面" : "";
+            std::vector<int> resetLyrics;
+            for (int target : {UiFont::LYRIC_SCROLL, UiFont::LYRIC_MOTION, UiFont::LYRIC_DESKTOP}) {
+                if (LyricFonts::current(target).file == removeFile) {
+                    resetLyrics.push_back(target);
+                    if (!affected.empty()) {
+                        affected += "、";
+                    }
+                    affected += target == UiFont::LYRIC_SCROLL ? "滚动歌词"
+                            : target == UiFont::LYRIC_MOTION ? "动态歌词" : "桌面歌词";
+                }
+            }
+            float left = x + Dialog::PAD;
+            float top = y + Dialog::HEADER;
+            float width = w - 2 * Dialog::PAD;
+            Dialog::note(removeName, left, top, width, false);
+            Dialog::note("仅删除 B Music 保存的副本，原始文件将保留。", left, top + 26, width, false);
+            if (!affected.empty()) {
+                Dialog::note(affected + "将恢复默认字体。", left, top + 52, width, true);
+            }
+            int action = Dialog::footer(x, y, w, h,
+                                        {{"fontPicker#back", "取消"}, {"fontPicker#delete", "确认删除", true}});
+            if (action < 0) {
+                return;
+            }
+            std::string file = std::exchange(removeFile, {});
+            Dialog::resize(DIALOG, WIDTH, HEIGHT);
+            if (action == 0) {
+                return;
+            }
+            if (!FontCatalog::removeImported(file)) {
+                Notices::add(Notices::Kind::Failed, "无法删除字体，请检查文件权限或稍后重试", 3000);
+                return;
+            }
+            if (resetUi) {
+                ThemeFonts::setUserFont({});
+            }
+            for (int target : resetLyrics) {
+                LyricFonts::set(target, {});
+            }
+            if (picked.file == file) {
+                picked = currentChoice();
+                styleLane = Lane();
+                preview();
+            }
+            built = false;
+            reveal = true;
+            Notices::add(Notices::Kind::Done, "已删除导入字体", 1800);
+        }
+
         void body(float x, float y, float w, float h) {
+            if (!removeFile.empty()) {
+                confirmRemoval(x, y, w, h);
+                return;
+            }
             const char* heading = uiMode            ? "界面字体"
                     : slot == UiFont::LYRIC_SCROLL  ? "滚动歌词字体"
                     : slot == UiFont::LYRIC_DESKTOP ? "桌面歌词字体"
@@ -369,6 +447,10 @@ namespace FontPicker {
             UiRender::textLine(sample, left + (width - sampleW) * 0.5f, previewY, PREVIEW_H, UiTheme::textPrimary(),
                                family, PREVIEW_SIZE);
             Dialog::fit(previewY + PREVIEW_H);
+            if (!removeFile.empty()) {
+                Dialog::resize(DIALOG, WIDTH, Dialog::HEADER + 76.0f + Dialog::GAP + Dialog::FOOTER);
+                return;
+            }
             if (Dialog::button("fontPicker#import", "导入 TTF", left, Dialog::footerTop(y, h),
                                Dialog::buttonWidth("导入 TTF"), false, !FontCatalog::ready())) {
                 importFont();
@@ -409,6 +491,7 @@ namespace FontPicker {
         }
 
         void closed() {
+            removeFile.clear();
             session++;
             UiFont::requestLyricFont(UiFont::LYRIC_PREVIEW, UiFont::LyricFont());
             ThemeFonts::suspendUserFont(false);
@@ -490,13 +573,7 @@ namespace FontPicker {
     void openUi() {
         uiMode = true;
         slot = 0;
-        ThemeFonts::Choice current = ThemeFonts::userFont();
-        picked = LyricFonts::Choice();
-        picked.name = current.name;
-        picked.style = current.style;
-        picked.file = current.file;
-        picked.face = current.face;
-        picked.weight = current.weight;
+        picked = currentChoice();
         built = false;
         reveal = true;
         familyLane = Lane();

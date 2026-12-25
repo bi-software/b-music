@@ -940,6 +940,12 @@ namespace FontCatalog {
             return Paths::dataDirectory() / "fonts";
         }
 
+        bool managedFile(const std::filesystem::path& path) {
+            const auto stem = Text::fromPath(path.stem());
+            return path.parent_path() == fontDirectory() && path.extension() == ".ttf" && stem.size() == 64 &&
+                    stem.find_first_not_of("0123456789abcdef") == std::string::npos;
+        }
+
         void sortStyles(Family& family) {
             std::stable_sort(family.styles.begin(), family.styles.end(), [](const Style& a, const Style& b) {
                 return a.italic != b.italic ? !a.italic : a.heft < b.heft;
@@ -966,7 +972,11 @@ namespace FontCatalog {
                 std::error_code ec;
                 std::filesystem::directory_iterator it(fontDirectory(), ec);
                 while (!ec && it != std::filesystem::directory_iterator() && !stopping) {
-                    if (Text::extension(it->path()) == ".ttf" && it->is_regular_file(ec)) {
+                    const auto& path = it->path();
+                    if (path.extension() == ".removed" && managedFile(path.parent_path() / path.stem())) {
+                        std::error_code ignored;
+                        std::filesystem::remove(path, ignored);
+                    } else if (managedFile(path) && it->is_regular_file(ec)) {
                         std::map<std::string, Family> local;
                         scanFile(library, it->path(), local);
                         if (!local.empty()) {
@@ -1094,6 +1104,34 @@ namespace FontCatalog {
         }
         listed.insert(listed.begin(), importedFamily(found));
         return &listed.front();
+    }
+
+    bool removeImported(const std::string& file) {
+        auto it = std::find_if(listed.begin(), listed.end(), [&](const Family& family) {
+            return family.imported && !family.styles.empty() && family.styles.front().file == file;
+        });
+        if (it == listed.end()) {
+            return false;
+        }
+        auto path = Text::toPath(file);
+        if (!managedFile(path)) {
+            return false;
+        }
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+#if defined(_WIN32)
+        if (ec) {
+            // Windows may keep the preview or active font mapped until the atlas is refreshed.
+            auto pending = path;
+            pending += ".removed";
+            std::filesystem::rename(path, pending, ec);
+        }
+#endif
+        if (ec) {
+            return false;
+        }
+        listed.erase(it);
+        return true;
     }
 
     const Style* pick(const Family& family, int heft) {

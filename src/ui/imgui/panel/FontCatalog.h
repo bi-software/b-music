@@ -26,5 +26,6 @@ namespace FontCatalog {
     bool ready();
     const std::vector<Family>& families();
     const Family* importTtf(const std::filesystem::path& path, std::string& error);
+    bool removeImported(const std::string& file);
     const Style* pick(const Family& family, int heft);
 }
