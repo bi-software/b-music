@@ -203,6 +203,7 @@ namespace NewUi {
         std::function<bool(const std::string& owner, std::function<std::vector<std::shared_ptr<MenuItem>>()> items,
                            float x, float y)>
                 openMenu;
+        std::function<void()> closeMenu;
     };
 
     extern Hooks hooks;
