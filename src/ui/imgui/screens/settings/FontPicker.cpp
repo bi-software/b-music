@@ -1,4 +1,5 @@
 #include "ui/imgui/screens/settings/FontPicker.h"
+#include "app/system/Notices.h"
 #include "ui/imgui/panel/FontCatalog.h"
 #include "ui/imgui/panel/Icon.h"
 #include "ui/imgui/panel/NewUi.h"
@@ -13,11 +14,13 @@
 #include "ui/imgui/panel/UiWidgets.h"
 #include "ui/imgui/screens/lyrics/LyricFonts.h"
 #include "ui/imgui/screens/shell/Dialog.h"
+#include "ui/imgui/screens/shell/FileDialog.h"
 #include "ui/imgui/screens/shell/Page.h"
 #include "ui/imgui/screens/theme/ThemeFonts.h"
 #include "ui/imgui/widget/InputWidget.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -55,8 +58,32 @@ namespace FontPicker {
         std::string builtQuery;
         bool built = false;
         bool reveal = false;
+        unsigned int session = 0;
         Lane familyLane;
         Lane styleLane;
+
+        using Clock = std::chrono::steady_clock;
+        constexpr auto SLIDE_IN = std::chrono::milliseconds(300);
+        constexpr auto COUNTDOWN = std::chrono::milliseconds(3000);
+        constexpr auto SLIDE_OUT = std::chrono::milliseconds(230);
+
+        struct LyricPrompt {
+            int source = -1;
+            Clock::time_point start;
+            Clock::time_point leave;
+            float remaining = 1.0f;
+        } prompt;
+
+        void applyLyricFont() {
+            auto previous = LyricFonts::current(slot);
+            if (previous.file == picked.file && previous.face == picked.face && previous.weight == picked.weight) {
+                return;
+            }
+            LyricFonts::set(slot, picked);
+            auto now = Clock::now();
+            prompt = {slot, now, now + SLIDE_IN + COUNTDOWN};
+            UiState::keepAnimating();
+        }
 
         std::string lowered(const std::string& text) {
             std::string out = text;
@@ -76,7 +103,7 @@ namespace FontPicker {
             if (picked.file.empty()) {
                 return false;
             }
-            if (picked.name == family.name) {
+            if (!family.imported && picked.name == family.name) {
                 return true;
             }
             return std::any_of(family.styles.begin(), family.styles.end(), [](const FontCatalog::Style& style) {
@@ -127,6 +154,29 @@ namespace FontPicker {
             picked.face = style.face;
             picked.weight = style.weight;
             preview();
+        }
+
+        int preferredWeight() {
+            return uiMode ? UI_HEFT : (slot == UiFont::LYRIC_MOTION ? MOTION_HEFT : SCROLL_HEFT);
+        }
+
+        void importFont() {
+            FileDialog::openFiles("导入 TTF 字体", {{"TrueType 字体", {"ttf"}}}, false, [id = session](const auto& paths) {
+                if (id != session || !Dialog::isOpen(DIALOG)) {
+                    return;
+                }
+                std::string error;
+                const auto* family = FontCatalog::importTtf(paths.front(), error);
+                if (!family) {
+                    Notices::add(Notices::Kind::Failed, error, 3000);
+                    return;
+                }
+                UiInput::set(FIND, "");
+                built = false;
+                reveal = true;
+                styleLane = Lane();
+                choose(*family, *FontCatalog::pick(*family, preferredWeight()));
+            });
         }
 
         float scroll(Lane& lane, float x, float y, float w, float h, float content) {
@@ -218,8 +268,7 @@ namespace FontPicker {
                 bool selected = holds(family);
                 if (row("fontPicker#family#" + std::to_string(index), family.name, x, rowY, rowW, selected, inside) &&
                     !selected) {
-                    int preferred = uiMode ? UI_HEFT : (slot == UiFont::LYRIC_MOTION ? MOTION_HEFT : SCROLL_HEFT);
-                    const FontCatalog::Style* style = FontCatalog::pick(family, preferred);
+                    const FontCatalog::Style* style = FontCatalog::pick(family, preferredWeight());
                     if (style != nullptr) {
                         choose(family, *style);
                         styleLane = Lane();
@@ -320,6 +369,10 @@ namespace FontPicker {
             UiRender::textLine(sample, left + (width - sampleW) * 0.5f, previewY, PREVIEW_H, UiTheme::textPrimary(),
                                family, PREVIEW_SIZE);
             Dialog::fit(previewY + PREVIEW_H);
+            if (Dialog::button("fontPicker#import", "导入 TTF", left, Dialog::footerTop(y, h),
+                               Dialog::buttonWidth("导入 TTF"), false, !FontCatalog::ready())) {
+                importFont();
+            }
             int pressed =
                     Dialog::footer(x, y, w, h, {{"fontPicker#cancel", "取消"}, {"fontPicker#confirm", "确定", true}});
             if (pressed == 1) {
@@ -345,7 +398,7 @@ namespace FontPicker {
                     }
                     ThemeFonts::setUserFont(choice);
                 } else {
-                    LyricFonts::set(slot, picked);
+                    applyLyricFont();
                 }
                 Dialog::close();
                 return;
@@ -356,6 +409,7 @@ namespace FontPicker {
         }
 
         void closed() {
+            session++;
             UiFont::requestLyricFont(UiFont::LYRIC_PREVIEW, UiFont::LyricFont());
             ThemeFonts::suspendUserFont(false);
             if (UiInput::isFocused(FIND)) {
@@ -364,7 +418,62 @@ namespace FontPicker {
         }
     }
 
+    float drawLyricPrompt(float width, float height) {
+        if (prompt.source < 0) {
+            return 0.0f;
+        }
+        auto now = Clock::now();
+        if (now >= prompt.leave + SLIDE_OUT) {
+            prompt = {};
+            return 0.0f;
+        }
+        UiState::keepAnimating();
+        bool leaving = now >= prompt.leave;
+        bool entering = now < prompt.start + SLIDE_IN;
+        auto fraction = [](Clock::duration elapsed, std::chrono::milliseconds duration) {
+            return std::chrono::duration<float>(elapsed) / std::chrono::duration<float>(duration);
+        };
+        float t = leaving ? fraction(prompt.leave + SLIDE_OUT - now, SLIDE_OUT)
+                          : entering ? fraction(now - prompt.start, SLIDE_IN) : 1.0f;
+        float slide = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+        if (prompt.leave == prompt.start + SLIDE_IN + COUNTDOWN) {
+            prompt.remaining = std::clamp(fraction(prompt.leave - now, COUNTDOWN), 0.0f, 1.0f);
+        }
+
+        constexpr float margin = 18.0f;
+        constexpr float h = 94.0f;
+        constexpr float size = 14.0f;
+        const char* text = "将此字体也应用到另外两种歌词吗？";
+        float w = std::max(304.0f, UiFont::width(text, UiFont::MEDIUM, size) + 36.0f);
+        float x = width - (w + margin) * slide;
+        float y = height - h - margin;
+        NewUi::markOverlayUnion(x, y, w, h);
+        UiRender::shadow(x, y, w, h, 12.0f, 14.0f, 4.0f, UiTheme::shadow());
+        UiRender::roundRect(x, y, w, h, 12.0f, UiTheme::menu());
+        UiRender::outline(x, y, w, h, 12.0f, UiTheme::outlineSoft());
+        UiRender::textLine(text, x + margin, y + 14.0f, 22.0f, UiTheme::textPrimary(), UiFont::MEDIUM, size);
+        bool blocked = entering || leaving;
+        bool no = Page::button("lyricPrompt#no", "否", x + w - 142.0f, y + 48.0f, 58.0f, false, blocked, 0, 28.0f);
+        bool yes = Page::button("lyricPrompt#yes", "是", x + w - 76.0f, y + 48.0f, 58.0f, true, blocked, 0, 28.0f);
+        if (prompt.remaining > 0.0f) {
+            UiRender::rect(x + 10.0f, y + h - 2.0f, (w - 20.0f) * prompt.remaining, 2.0f, UiTheme::accent());
+        }
+        if (yes || no) {
+            prompt.leave = now;
+            if (yes) {
+                auto choice = LyricFonts::current(prompt.source);
+                for (int target : {UiFont::LYRIC_SCROLL, UiFont::LYRIC_MOTION, UiFont::LYRIC_DESKTOP}) {
+                    if (target != prompt.source) {
+                        LyricFonts::set(target, choice);
+                    }
+                }
+            }
+        }
+        return h + margin;
+    }
+
     void open(int target) {
+        prompt = {};
         uiMode = false;
         slot = target;
         picked = LyricFonts::current(slot);
