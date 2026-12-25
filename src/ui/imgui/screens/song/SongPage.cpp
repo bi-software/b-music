@@ -1,6 +1,7 @@
 #include "ui/imgui/screens/song/SongPage.h"
 #include "ui/imgui/screens/music/SongSelection.h"
 #include "app/music/Account.h"
+#include "app/music/Albums.h"
 #include "app/music/Comments.h"
 #include "app/music/Downloads.h"
 #include "app/music/Library.h"
@@ -12,6 +13,7 @@
 #include "app/system/Text.h"
 #include "ui/imgui/panel/Icon.h"
 #include "ui/imgui/panel/NewUi.h"
+#include "ui/imgui/panel/UiCommon.h"
 #include "ui/imgui/panel/UiFont.h"
 #include "ui/imgui/panel/UiRender.h"
 #include "ui/imgui/panel/UiSelection.h"
@@ -184,6 +186,41 @@ namespace SongPage {
             }
         }
 
+        void albumLine(const MusicSearch::Song& song, float x, float y, float room, bool blocked) {
+            std::string name = Ui::trim(song.album);
+            if (name.empty() && song.albumId > 0) {
+                name = Ui::trim(Albums::get(song.albumId).name);
+            }
+            if (name.empty()) {
+                return;
+            }
+            std::replace_if(name.begin(), name.end(), [](char c) { return c == '\n' || c == '\r' || c == '\t'; }, ' ');
+            const std::string prefix = "专辑：";
+            float prefixW = UiFont::width(prefix, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
+            float available = room - prefixW;
+            std::string shown = UiFont::fitEnd(name, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL, available);
+            if (shown.empty()) {
+                return;
+            }
+            UiRender::textLine(prefix, x, y, LINE_H, UiTheme::textMuted(), UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
+            x += prefixW;
+            if (song.albumId > 0) {
+                if (MusicRows::textLink("song#album", shown, x, y, LINE_H, available, UiWidgets::TEXT_CONTROL,
+                                        UiTheme::textMuted(), UiTheme::textPrimary(), blocked)) {
+                    MainWindow::showAlbum(song.albumId);
+                }
+            } else {
+                UiSelection::textLine(shown, x, y, LINE_H, UiTheme::textMuted(), UiFont::MEDIUM,
+                                      UiWidgets::TEXT_CONTROL);
+            }
+            if (!blocked && shown != name) {
+                float w = UiFont::width(shown, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
+                if (NewUi::hit(x, y, w, LINE_H)) {
+                    Page::tooltip(name, x, y, w, LINE_H);
+                }
+            }
+        }
+
         void header(const MusicSearch::Song& song, float left, float right, float y, bool blocked) {
             MusicRows::cover(song.cover, left, y, COVER, COVER_RADIUS, Icon::MUSIC);
             float x = left + COVER + TEXT_GAP;
@@ -210,33 +247,34 @@ namespace SongPage {
                 }
                 lineY += LINE_H;
             }
-            if (!song.album.empty() && song.album != song.name) {
-                if (song.albumId > 0) {
-                    if (MusicRows::textLink("song#album", song.album, x, lineY, LINE_H, room, UiWidgets::TEXT_CONTROL,
-                                            UiTheme::textMuted(), UiTheme::textPrimary(), blocked)) {
-                        MainWindow::showAlbum(song.albumId);
-                    }
-                } else {
-                    UiSelection::textLine(UiFont::fitEnd(song.album, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL, room), x,
-                                       lineY, LINE_H, UiTheme::textMuted(), UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
+            albumLine(song, x, lineY, room, blocked);
+            float actionsY = y + COVER - BUTTON_H;
+            float playW = std::max(Page::buttonWidth("播放", Icon::PLAY), Page::buttonWidth("暂停", Icon::PAUSE));
+            float likeW = Page::buttonWidth("已喜欢", Icon::HEART);
+            float downloadW = Page::buttonWidth("本地已有", Icon::CHECK);
+            float shareW = Page::buttonWidth("分享", Icon::SHARE);
+            float mvW = song.mvId > 0 ? Page::buttonWidth("MV", Icon::VIDEO) : 0.0f;
+            float total = playW + likeW + downloadW + shareW + mvW + BUTTON_GAP * (song.mvId > 0 ? 4 : 3);
+            for (float* w : {&mvW, &shareW, &downloadW, &likeW, &playW}) {
+                if (total > room && *w > BUTTON_H) {
+                    total -= *w - BUTTON_H;
+                    *w = BUTTON_H;
                 }
             }
-            float actionsY = y + COVER - BUTTON_H;
             auto action = [&](const std::string& id, const std::string& label, float left, float width, int glyph,
-                              bool primary, bool disabled) {
-                if (!disabled) {
-                    return Page::button(id, label, left, actionsY, width, primary, blocked, glyph, BUTTON_H);
-                }
+                              bool primary = false, bool disabled = false) {
+                bool compact = width == BUTTON_H;
                 float savedAlpha = UiRender::alphaMul;
-                UiRender::alphaMul = savedAlpha * 0.45f;
-                Page::button(id, label, left, actionsY, width, false, true, glyph, BUTTON_H);
-                UiRender::alphaMul = savedAlpha;
-                // Pass blocked=true to suppress hover and click feedback on disabled buttons.
-                // Gate the tooltip by the page-level blocked flag so it still shows unless covered.
-                if (!blocked && NewUi::hit(left, actionsY, width, BUTTON_H)) {
-                    Page::tooltip("无版权", left, actionsY, width, BUTTON_H);
+                if (disabled) {
+                    UiRender::alphaMul *= 0.45f;
                 }
-                return false;
+                bool clicked = Page::button(id, compact ? "" : label, left, actionsY, width, primary && !disabled,
+                                            blocked || disabled, glyph, BUTTON_H);
+                UiRender::alphaMul = savedAlpha;
+                if (!blocked && (compact || disabled) && NewUi::hit(left, actionsY, width, BUTTON_H)) {
+                    Page::tooltip(disabled ? "无版权" : label, left, actionsY, width, BUTTON_H);
+                }
+                return clicked;
             };
             const MusicSearch::Song* current = Player::current();
             bool isCurrent = current != nullptr && current->id == song.id;
@@ -244,7 +282,6 @@ namespace SongPage {
             bool disabled = isCurrent ? Player::toggleLocked(locked) : locked;
             std::string play = playing ? "暂停" : "播放";
             int playGlyph = playing ? Icon::PAUSE : Icon::PLAY;
-            float playW = std::max(Page::buttonWidth("播放", Icon::PLAY), Page::buttonWidth("暂停", Icon::PAUSE));
             if (action("song#play", play, x, playW, playGlyph, true, disabled)) {
                 if (isCurrent) {
                     Player::toggle();
@@ -254,9 +291,7 @@ namespace SongPage {
             }
             bool liked = Library::likes(song.id);
             std::string like = liked ? "已喜欢" : "喜欢";
-            float likeW = Page::buttonWidth("已喜欢", Icon::HEART);
-            if (Page::button("song#like", like, x + playW + BUTTON_GAP, actionsY, likeW, false, blocked, Icon::HEART,
-                             BUTTON_H)) {
+            if (action("song#like", like, x + playW + BUTTON_GAP, likeW, Icon::HEART)) {
                 if (!Account::signedIn()) {
                     LoginDialog::open();
                 } else {
@@ -268,8 +303,6 @@ namespace SongPage {
             bool saved = downloaded || LocalIndex::hasLocal(song.id);
             bool pending = !saved && Downloads::pending(song.id);
             std::string download = downloaded ? "已下载" : saved ? "本地已有" : pending ? "下载中" : "下载";
-            float downloadW =
-                    std::max(Page::buttonWidth("已下载", Icon::CHECK), Page::buttonWidth("本地已有", Icon::CHECK));
             if (action("song#download", download, extraX, downloadW, saved ? Icon::CHECK : Icon::DOWNLOAD, false,
                        locked && !saved)) {
                 if (saved && !downloaded) {
@@ -282,18 +315,12 @@ namespace SongPage {
                 }
             }
             extraX += downloadW + BUTTON_GAP;
-            const std::string share = "分享";
-            float shareW = Page::buttonWidth(share, Icon::SHARE);
-            if (Page::button("song#share", share, extraX, actionsY, shareW, false, blocked, Icon::SHARE, BUTTON_H)) {
+            if (action("song#share", "分享", extraX, shareW, Icon::SHARE)) {
                 MusicMenus::shareSong(song, extraX, actionsY + BUTTON_H + 4.0f);
             }
             extraX += shareW + BUTTON_GAP;
-            if (song.mvId > 0) {
-                const std::string mv = "MV";
-                float mvW = Page::buttonWidth(mv, Icon::VIDEO);
-                if (Page::button("song#mv", mv, extraX, actionsY, mvW, false, blocked, Icon::VIDEO, BUTTON_H)) {
-                    MainWindow::showMv(song.mvId);
-                }
+            if (song.mvId > 0 && action("song#mv", "MV", extraX, mvW, Icon::VIDEO)) {
+                MainWindow::showMv(song.mvId);
             }
         }
 

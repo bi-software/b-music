@@ -1036,6 +1036,7 @@ namespace MainWindow {
         }
 
         void content() {
+            const int renderedPage = pages.page;
             if (shownPage == PAGE_MV && pages.page != PAGE_MV) {
                 MvPlayer::close();
                 MvPage::release();
@@ -1133,10 +1134,10 @@ namespace MainWindow {
                 }
                 PlaylistPage::draw(id);
             }
-            if (pages.page != shownPage) {
+            if (renderedPage != shownPage) {
                 returning = false;
             }
-            shownPage = pages.page;
+            shownPage = renderedPage;
             pages.end();
         }
 
