@@ -1,4 +1,5 @@
 #include "ui/imgui/screens/search/SearchOverlay.h"
+#include "app/system/Config.h"
 #include "app/system/Notices.h"
 #include "app/music/MusicApi.h"
 #include "app/music/Links.h"
@@ -72,25 +73,31 @@ namespace SearchOverlay {
         }
 
         const std::string INPUT = "search#input";
-        constexpr float BAR_H = 44.0f;
-        constexpr float MARGIN = 10.0f;
-        constexpr float PANEL_RADIUS = 12.0f;
-        constexpr float CARD_RADIUS = 10.0f;
-        constexpr float CAPTION_H = 20.0f;
-        constexpr float CAPTION_GAP = 2.0f;
-        constexpr float SECTION_GAP = 12.0f;
-        constexpr float ROW_H = 48.0f;
-        constexpr float THUMB = 32.0f;
-        constexpr float THUMB_X = 12.0f;
+        constexpr float BAR_H = 48.0f;
+        constexpr float MAX_W = 620.0f;
+        constexpr float MAX_LIST_H = 480.0f;
+        constexpr float EDGE_PAD = 24.0f;
+        constexpr float PANEL_RADIUS = 14.0f;
+        constexpr float ROW_RADIUS = 8.0f;
+        constexpr float CAPTION_H = 22.0f;
+        constexpr float CAPTION_GAP = 4.0f;
+        constexpr float SECTION_GAP = 10.0f;
+        constexpr float ROW_H = 46.0f;
+        constexpr float THUMB = 34.0f;
+        constexpr float THUMB_X = 10.0f;
         constexpr float TEXT_X = THUMB_X + THUMB + 12.0f;
-        constexpr float STATUS_H = 28.0f;
+        constexpr float CHIP_H = 26.0f;
+        constexpr float CHIP_GAP_X = 6.0f;
+        constexpr float CHIP_GAP_Y = 6.0f;
+        constexpr float STATUS_H = 34.0f;
         constexpr int INPUT_LIMIT = 60;
-        constexpr float HOT_ROW_H = 40.0f;
-        constexpr float HOT_RANK_W = 30.0f;
-        constexpr float HOT_GAP = 12.0f;
-        constexpr float HOT_TWO_COLUMNS = 560.0f;
+        constexpr float HOT_ROW_H = 34.0f;
+        constexpr float HOT_RANK_W = 24.0f;
+        constexpr float HOT_GAP = 8.0f;
+        constexpr float HOT_TWO_COLUMNS = 440.0f;
         constexpr size_t HOT_LEAD = 3;
 
+        int hotSearchState = -1;
         bool opened = false;
         bool typing = false;
         float scroll = 0.0f;
@@ -181,7 +188,7 @@ namespace SearchOverlay {
             MusicRows::CopyrightHint copyright;
         };
 
-        bool row(const Row& item, int index, int count, float x, float y, float w, bool blocked) {
+        bool row(const Row& item, float x, float y, float w, bool blocked) {
             bool rowBlocked = blocked;
             if (item.copyright.locked && !blocked && NewUi::hit(x, y, w, ROW_H)) {
                 Page::tooltip("无版权", x, y, w, ROW_H);
@@ -190,19 +197,15 @@ namespace SearchOverlay {
             bool hovered = !blocked && NewUi::hit(x, y, w, ROW_H);
             float lit = UiState::motion("search#row#" + item.id, hovered ? 1.0f : 0.0f, 20.0f);
             if (lit > 0.001f) {
-                UiRender::roundRect(x, y, w, ROW_H, CARD_RADIUS, UiTheme::overlay(Ui::round(12 * lit)),
-                                    Page::rowCorners(index, count));
-            }
-            if (index > 0) {
-                UiRender::hLine(x + 12.0f, x + w - 12.0f, y, UiTheme::rowDivider(UiTheme::outlineSoft()));
+                UiRender::roundRect(x, y, w, ROW_H, ROW_RADIUS, UiTheme::overlay(Ui::round(14 * lit)));
             }
             thumb(item.cover, x + THUMB_X, y + (ROW_H - THUMB) * 0.5f, item.radius, item.glyph);
             float trailW = item.trail.empty()
                     ? 0.0f
                     : UiFont::width(item.trail, UiFont::MEDIUM, UiWidgets::TEXT_SMALL) + 16.0f;
-            float room = w - TEXT_X - 14.0f - trailW;
+            float room = w - TEXT_X - 12.0f - trailW;
             bool single = item.detail.empty() && item.extra.empty();
-            float titleY = single ? y : y + 7.0f;
+            float titleY = single ? y : y + 6.0f;
             float titleH = single ? ROW_H : 18.0f;
             auto title = MusicRows::songTitle(item.title, item.copyright.missing, UiFont::MEDIUM,
                                               UiWidgets::TEXT_CONTROL, room);
@@ -222,7 +225,7 @@ namespace SearchOverlay {
                 float cursor = x + TEXT_X;
                 if (!item.detail.empty()) {
                     std::string lead = UiFont::fitEnd(item.detail, UiFont::MEDIUM, UiWidgets::TEXT_SMALL, room);
-                    UiRender::textLine(lead, cursor, y + 25.0f, 16.0f,
+                    UiRender::textLine(lead, cursor, y + 24.0f, 16.0f,
                                        UiRender::mix(UiTheme::textMuted(), UiTheme::textSecondary(), 0.35f),
                                        UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
                     cursor += UiFont::width(lead + " ", UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
@@ -230,12 +233,15 @@ namespace SearchOverlay {
                 if (!item.extra.empty() && cursor + 12.0f < textEnd) {
                     UiRender::textLine(
                             UiFont::fitEnd(item.extra, UiFont::MEDIUM, UiWidgets::TEXT_SMALL, textEnd - cursor), cursor,
-                            y + 25.0f, 16.0f, UiTheme::textMuted(), UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
+                            y + 24.0f, 16.0f, UiTheme::textMuted(), UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
                 }
             }
             if (!item.trail.empty()) {
-                UiRender::textLine(item.trail, x + w - 14.0f - (trailW - 16.0f), y, ROW_H, UiTheme::textFaint(),
+                UiRender::textLine(item.trail, x + w - 12.0f - (trailW - 16.0f), y, ROW_H, UiTheme::textFaint(),
                                    UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
+            }
+            if (hovered) {
+                UiCursor::hand();
             }
             if (!blocked && NewUi::click(x, y, w, ROW_H)) {
                 UiSound::request(UiSound::TICK);
@@ -250,25 +256,65 @@ namespace SearchOverlay {
                 return cursor;
             }
             if (cursor + CAPTION_H > top - 40.0f && cursor < bottom + 40.0f) {
-                UiRender::textLine(caption, x + 6.0f, cursor, CAPTION_H, UiTheme::textFaint(), UiFont::MEDIUM,
+                UiRender::textLine(caption, x + 10.0f, cursor, CAPTION_H, UiTheme::textFaint(), UiFont::MEDIUM,
                                    UiWidgets::TEXT_CAPTION);
             }
             cursor += CAPTION_H + CAPTION_GAP;
-            float cardH = (float) rows.size() * ROW_H;
-            if (cursor + cardH > top - 60.0f && cursor < bottom + 60.0f) {
-                UiRender::roundRect(x, cursor, w, cardH, CARD_RADIUS, UiTheme::surface());
-                UiRender::outline(x, cursor, w, cardH, CARD_RADIUS, UiTheme::outline());
-                for (size_t i = 0; i < rows.size(); i++) {
-                    float y = cursor + (float) i * ROW_H;
-                    if (y + ROW_H < top || y > bottom) {
-                        continue;
-                    }
-                    if (row(rows[i], (int) i, (int) rows.size(), x, y, w, blocked) && pick) {
-                        pick(i);
-                    }
+            for (size_t i = 0; i < rows.size(); i++) {
+                float y = cursor + (float) i * ROW_H;
+                if (y + ROW_H < top || y > bottom) {
+                    continue;
+                }
+                if (row(rows[i], x, y, w, blocked) && pick) {
+                    pick(i);
                 }
             }
-            return cursor + cardH + SECTION_GAP;
+            return cursor + (float) rows.size() * ROW_H + SECTION_GAP;
+        }
+
+        float suggestionChips(const std::vector<std::string>& words, float x, float cursor, float w, float top,
+                              float bottom, bool blocked) {
+            if (words.empty()) {
+                return cursor;
+            }
+            float cx = x + 6.0f;
+            float right = x + w - 6.0f;
+            float cy = cursor;
+            std::string picked;
+            for (size_t i = 0; i < words.size(); i++) {
+                const std::string& word = words[i];
+                float maxText = std::max(40.0f, right - (x + 6.0f) - 32.0f);
+                std::string label = UiFont::fitEnd(word, UiFont::MEDIUM, UiWidgets::TEXT_SMALL, maxText);
+                float chipW = 24.0f + UiFont::width(label, UiFont::MEDIUM, UiWidgets::TEXT_SMALL) + 10.0f;
+                if (cx > x + 6.0f && cx + chipW > right) {
+                    cx = x + 6.0f;
+                    cy += CHIP_H + CHIP_GAP_Y;
+                }
+                if (cy + CHIP_H >= top && cy <= bottom) {
+                    bool hovered = !blocked && NewUi::hit(cx, cy, chipW, CHIP_H);
+                    float lit = UiState::motion("search#chip#" + word, hovered ? 1.0f : 0.0f, 20.0f);
+                    UiRender::roundRect(cx, cy, chipW, CHIP_H, CHIP_H * 0.5f,
+                                        UiTheme::overlay(Ui::round((UiTheme::isLight() ? 8 : 11) + 12 * lit)));
+                    UiWidgets::icon(Ui::glyph(Icon::SEARCH), cx + 12.0f, cy + CHIP_H * 0.5f,
+                                    UiRender::mix(UiTheme::textFaint(), UiTheme::textSecondary(), lit), 9.5f);
+                    UiRender::textLine(label, cx + 22.0f, cy, CHIP_H,
+                                       UiRender::mix(UiTheme::textSecondary(), UiTheme::textPrimary(), lit),
+                                       UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
+                    if (hovered) {
+                        UiCursor::hand();
+                        if (NewUi::click(cx, cy, chipW, CHIP_H)) {
+                            UiSound::request(UiSound::TICK);
+                            picked = word;
+                        }
+                    }
+                }
+                cx += chipW + CHIP_GAP_X;
+            }
+            if (!picked.empty()) {
+                close();
+                MainWindow::showSearch(picked);
+            }
+            return cy + CHIP_H + SECTION_GAP;
         }
 
         std::vector<Row> songRows(const MusicSearch::Results& results) {
@@ -322,35 +368,30 @@ namespace SearchOverlay {
             return rows;
         }
 
-        bool hotRow(const MusicSearch::HotWord& item, size_t rank, int index, int count, float x, float y, float w,
-                    bool blocked) {
+        bool hotRow(const MusicSearch::HotWord& item, size_t rank, float x, float y, float w, bool blocked) {
             bool hovered = !blocked && NewUi::hit(x, y, w, HOT_ROW_H);
             float lit = UiState::motion("search#hot#" + item.word, hovered ? 1.0f : 0.0f, 20.0f);
             if (lit > 0.001f) {
-                UiRender::roundRect(x, y, w, HOT_ROW_H, CARD_RADIUS, UiTheme::overlay(Ui::round(12 * lit)),
-                                    Page::rowCorners(index, count));
-            }
-            if (index > 0) {
-                UiRender::hLine(x + 12.0f, x + w - 12.0f, y, UiTheme::rowDivider(UiTheme::outlineSoft()));
+                UiRender::roundRect(x, y, w, HOT_ROW_H, ROW_RADIUS, UiTheme::overlay(Ui::round(14 * lit)));
             }
             std::string number = std::to_string(rank + 1);
-            float numberW = UiFont::width(number, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
-            UiRender::textLine(number, x + 12.0f + (HOT_RANK_W - 12.0f - numberW) * 0.5f, y, HOT_ROW_H,
+            float numberW = UiFont::width(number, UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
+            UiRender::textLine(number, x + 8.0f + (HOT_RANK_W - 8.0f - numberW) * 0.5f, y, HOT_ROW_H,
                                rank < HOT_LEAD ? UiTheme::accentText() : UiTheme::textFaint(), UiFont::MEDIUM,
-                               UiWidgets::TEXT_CONTROL);
-            float textX = x + 12.0f + HOT_RANK_W;
-            float room = std::max(0.0f, x + w - 14.0f - textX);
+                               UiWidgets::TEXT_SMALL);
+            float textX = x + 8.0f + HOT_RANK_W;
+            float room = std::max(0.0f, x + w - 10.0f - textX);
             std::string word = UiFont::fitEnd(item.word, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL, room);
             UiRender::textLine(word, textX, y, HOT_ROW_H, UiTheme::textPrimary(), UiFont::MEDIUM,
                                UiWidgets::TEXT_CONTROL);
-            float cursor = textX + UiFont::width(word, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL) + 8.0f;
-            if (item.marked && cursor + 24.0f < x + w - 14.0f) {
-                cursor += Page::tag("热", cursor, y, UiTheme::accentSoft(40), UiTheme::accentText()) + 8.0f;
+            float cursor = textX + UiFont::width(word, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL) + 6.0f;
+            if (item.marked && cursor + 22.0f < x + w - 10.0f) {
+                cursor += Page::tag("热", cursor, y, UiTheme::accentSoft(40), UiTheme::accentText()) + 6.0f;
             }
-            if (!item.note.empty() && cursor + 24.0f < x + w - 14.0f) {
+            if (!item.note.empty() && cursor + 24.0f < x + w - 10.0f) {
                 UiRender::textLine(
-                        UiFont::fitEnd(item.note, UiFont::MEDIUM, UiWidgets::TEXT_SMALL, x + w - 14.0f - cursor),
-                        cursor, y, HOT_ROW_H, UiTheme::textMuted(), UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
+                        UiFont::fitEnd(item.note, UiFont::MEDIUM, UiWidgets::TEXT_CAPTION, x + w - 10.0f - cursor),
+                        cursor, y, HOT_ROW_H, UiTheme::textMuted(), UiFont::MEDIUM, UiWidgets::TEXT_CAPTION);
             }
             if (hovered) {
                 UiCursor::hand();
@@ -363,13 +404,16 @@ namespace SearchOverlay {
         }
 
         float hotList(float x, float top, float w, float listTop, float listBottom, bool blocked) {
+            if (!hotSearchEnabled()) {
+                return top;
+            }
             const std::vector<MusicSearch::HotWord>& words = MusicSearch::hotWords();
             if (words.empty()) {
                 return top;
             }
             float cursor = top;
             if (cursor + CAPTION_H > listTop - 40.0f && cursor < listBottom + 40.0f) {
-                UiRender::textLine("热搜榜", x + 6.0f, cursor, CAPTION_H, UiTheme::textFaint(), UiFont::MEDIUM,
+                UiRender::textLine("热搜榜", x + 10.0f, cursor, CAPTION_H, UiTheme::textFaint(), UiFont::MEDIUM,
                                    UiWidgets::TEXT_CAPTION);
             }
             cursor += CAPTION_H + CAPTION_GAP;
@@ -384,17 +428,12 @@ namespace SearchOverlay {
                     continue;
                 }
                 float cx = x + (float) c * (columnW + HOT_GAP);
-                float h = (float) (last - first) * HOT_ROW_H;
-                if (cursor + h > listTop - 60.0f && cursor < listBottom + 60.0f) {
-                    UiRender::roundRect(cx, cursor, columnW, h, CARD_RADIUS, UiTheme::surface());
-                    UiRender::outline(cx, cursor, columnW, h, CARD_RADIUS, UiTheme::outline());
-                }
                 for (size_t i = first; i < last; i++) {
                     float y = cursor + (float) (i - first) * HOT_ROW_H;
                     if (y + HOT_ROW_H < listTop || y > listBottom) {
                         continue;
                     }
-                    if (hotRow(words[i], i, (int) (i - first), (int) (last - first), cx, y, columnW, blocked)) {
+                    if (hotRow(words[i], i, cx, y, columnW, blocked)) {
                         picked = words[i].word;
                     }
                 }
@@ -406,38 +445,32 @@ namespace SearchOverlay {
             return cursor + (float) perColumn * HOT_ROW_H + SECTION_GAP;
         }
 
-        std::vector<Row> suggestionRows(const MusicSearch::Results& results) {
-            std::vector<Row> rows;
-            for (const std::string& word : results.suggestions) {
-                rows.push_back({"suggest#" + word, std::string(), 6.0f, Icon::SEARCH, word, std::string(),
-                                std::string(), std::string(), std::string()});
-            }
-            return rows;
-        }
-
         float results(float x, float top, float w, float listTop, float listBottom, bool blocked) {
             const MusicSearch::Results& found = MusicSearch::results();
             float cursor = top;
-            cursor = section("搜索建议", suggestionRows(found), x, cursor, w, listTop, listBottom, blocked,
-                             [&found](size_t i) {
-                                 std::string word = found.suggestions[i];
-                                 close();
-                                 MainWindow::showSearch(word);
-                             });
+            cursor = suggestionChips(found.suggestions, x, cursor, w, listTop, listBottom, blocked);
             cursor = section("单曲", songRows(found), x, cursor, w, listTop, listBottom, blocked, [&found](size_t i) {
                 Player::play(found.songs, i);
                 close();
             });
-            cursor = section("歌手", artistRows(found), x, cursor, w, listTop, listBottom, blocked);
-            cursor = section("专辑", albumRows(found), x, cursor, w, listTop, listBottom, blocked);
+            cursor = section("歌手", artistRows(found), x, cursor, w, listTop, listBottom, blocked, [&found](size_t i) {
+                std::int64_t id = found.artists[i].id;
+                close();
+                MainWindow::showArtist(id);
+            });
+            cursor = section("专辑", albumRows(found), x, cursor, w, listTop, listBottom, blocked, [&found](size_t i) {
+                std::int64_t id = found.albums[i].id;
+                close();
+                MainWindow::showAlbum(id);
+            });
             cursor = section("歌单", playlistRows(found), x, cursor, w, listTop, listBottom, blocked,
                              [&found](size_t i) {
                                  std::int64_t id = found.playlists[i].id;
                                  close();
                                  MainWindow::showPlaylist(id);
                              });
-            bool empty =
-                    found.songs.empty() && found.artists.empty() && found.albums.empty() && found.playlists.empty();
+            bool empty = found.suggestions.empty() && found.songs.empty() && found.artists.empty() &&
+                    found.albums.empty() && found.playlists.empty();
             if (!empty) {
                 return cursor;
             }
@@ -445,15 +478,15 @@ namespace SearchOverlay {
                 return top;
             } else {
                 const std::string& problem = MusicSearch::problem();
-                UiRender::textLine(problem.empty() ? std::string("没有找到相关结果") : problem, x + 6.0f, top, STATUS_H,
-                                   problem.empty() ? UiTheme::textFaint() : UiTheme::danger(), UiFont::MEDIUM,
+                UiRender::textLine(problem.empty() ? std::string("没有找到相关结果") : problem, x + 10.0f, top,
+                                   STATUS_H, problem.empty() ? UiTheme::textFaint() : UiTheme::danger(), UiFont::MEDIUM,
                                    UiWidgets::TEXT_CONTROL);
             }
             return top + STATUS_H;
         }
 
         void paint() {
-            float open = UiState::motionFrom("search#open", opened ? 1.0f : 0.0f, 12.0f, 0.0f);
+            float open = UiState::motionFrom("search#open", opened ? 1.0f : 0.0f, 14.0f, 0.0f);
             if (open < 0.002f) {
                 return;
             }
@@ -465,10 +498,12 @@ namespace SearchOverlay {
             float windowW = MainWindow::width();
             float windowH = MainWindow::height();
             UiRender::alphaMul = savedAlpha * open;
-            UiRender::blur(0.0f, 0.0f, windowW, windowH, MainWindow::cornerRadius, 12.0f, true);
-            UiRender::roundRect(0.0f, 0.0f, windowW, windowH, MainWindow::cornerRadius, UiRender::color(0, 0, 0, 60));
+            UiRender::blur(0.0f, 0.0f, windowW, windowH, MainWindow::cornerRadius, 10.0f, true);
+            UiRender::roundRect(0.0f, 0.0f, windowW, windowH, MainWindow::cornerRadius,
+                                UiRender::color(0, 0, 0, UiTheme::isLight() ? 38 : 68));
             NewUi::markOverlayUnion(0.0f, 0.0f, windowW, windowH);
 
+            bool hotOn = hotSearchEnabled();
             std::string query = Ui::trim(UiInput::get(INPUT));
             if (opened) {
                 bool link = Links::parse(query).kind != Links::Kind::None || Links::shortened(query);
@@ -485,18 +520,18 @@ namespace SearchOverlay {
                 } else if (typing && entered && !query.empty()) {
                     MainWindow::showSearch(query);
                     close();
-                } else if (typing && entered && !MusicSearch::hintQuery().empty()) {
+                } else if (typing && entered && hotOn && !MusicSearch::hintQuery().empty()) {
                     MainWindow::showSearch(MusicSearch::hintQuery());
                     close();
                 }
             }
-            MainWindow::Rect content = MainWindow::panel();
-            float px = content.x + MARGIN;
-            float py = MARGIN;
-            float sizeX = content.w - MARGIN * 2.0f;
-            float maxList = windowH - MARGIN * 2.0f - BAR_H;
-            bool showing = !query.empty() || !MusicSearch::hotWords().empty();
-            float listTarget = !showing || contentH <= 0.0f ? 0.0f : std::min(maxList, contentH + 12.0f);
+
+            float sizeX = std::clamp(windowW - EDGE_PAD * 2.0f, 280.0f, MAX_W);
+            float px = std::round((windowW - sizeX) * 0.5f);
+            float py = std::round(std::clamp(windowH * 0.11f, 36.0f, 84.0f));
+            float maxList = std::max(120.0f, std::min(MAX_LIST_H, windowH - py - BAR_H - 36.0f));
+            bool showing = !query.empty() || (hotOn && !MusicSearch::hotWords().empty());
+            float listTarget = !showing || contentH <= 0.0f ? 0.0f : std::min(maxList, contentH + 10.0f);
             float listH = UiState::motion("search#height", listTarget, 16.0f);
             float sizeY = BAR_H + listH;
             rectX = px;
@@ -509,15 +544,18 @@ namespace SearchOverlay {
             UiRender::pivotY = py * UiRender::uiScale;
 
             UiWidgets::overlayPanel(px, py, sizeX, sizeY, PANEL_RADIUS, UiTheme::surface(), 0xF);
-            UiWidgets::icon(Ui::glyph(Icon::SEARCH), px + 22.0f, py + BAR_H * 0.5f, UiTheme::textMuted(), 13.0f);
+            UiWidgets::icon(Ui::glyph(Icon::SEARCH), px + 22.0f, py + BAR_H * 0.5f, UiTheme::textMuted(), 14.0f);
+            std::string placeholder = "搜索歌曲、歌手、专辑、歌单，或粘贴链接";
+            if (hotOn && !MusicSearch::hintWord().empty()) {
+                placeholder = MusicSearch::hintWord();
+            }
             InputWidget input(INPUT);
-            input.area(px + 42.0f, sizeX - 96.0f, UiWidgets::TEXT_BODY, 16.0f)
+            input.area(px + 44.0f, sizeX - 96.0f, UiWidgets::TEXT_BODY, 16.0f)
                     .limit(INPUT_LIMIT)
-                    .hint(MusicSearch::hintWord().empty() ? std::string("搜索歌曲、歌手、专辑、歌单")
-                                                          : MusicSearch::hintWord())
-                    .bounds(px + 34.0f, py, sizeX - 78.0f, BAR_H);
+                    .hint(placeholder)
+                    .bounds(px + 36.0f, py, sizeX - 80.0f, BAR_H);
             input.paint();
-            float closeX = px + sizeX - 40.0f;
+            float closeX = px + sizeX - 38.0f;
             float closeY = py + (BAR_H - 26.0f) * 0.5f;
             bool closeHover = NewUi::hit(closeX, closeY, 26.0f, 26.0f);
             float closeLit = UiState::motion("search#close", closeHover ? 1.0f : 0.0f, 18.0f);
@@ -526,25 +564,28 @@ namespace SearchOverlay {
             }
             UiWidgets::icon(Ui::glyph(Icon::CLOSE), closeX + 13.0f, py + BAR_H * 0.5f,
                             UiRender::mix(UiTheme::textMuted(), UiTheme::textPrimary(), closeLit), 13.0f);
+            if (closeHover) {
+                UiCursor::hand();
+            }
             bool closing = NewUi::click(closeX, closeY, 26.0f, 26.0f);
 
             float listTop = py + BAR_H;
             float listBottom = py + sizeY;
             float contentTop = listTop + 8.0f;
             if (listH > 1.0f) {
-                UiRender::hLine(px + 14.0f, px + sizeX - 14.0f, listTop, UiTheme::surfaceRaised());
+                UiRender::hLine(px + 14.0f, px + sizeX - 14.0f, listTop, UiTheme::rowDivider(UiTheme::outlineSoft()));
                 UiRender::scissor(px, listTop + 1.0f, sizeX, std::max(0.0f, listH - 3.0f));
                 bool blocked = !NewUi::rawHit(px, listTop, sizeX, listH);
                 float end = query.empty()
-                        ? hotList(px + 14.0f, contentTop - scrollSmooth, sizeX - 28.0f, listTop, listBottom, blocked)
-                        : results(px + 14.0f, contentTop - scrollSmooth, sizeX - 28.0f, listTop, listBottom, blocked);
+                        ? hotList(px + 10.0f, contentTop - scrollSmooth, sizeX - 20.0f, listTop, listBottom, blocked)
+                        : results(px + 10.0f, contentTop - scrollSmooth, sizeX - 20.0f, listTop, listBottom, blocked);
                 contentH = end - (contentTop - scrollSmooth);
                 UiRender::unscissor();
             } else if (showing) {
                 float visible = UiRender::alphaMul;
                 UiRender::alphaMul = 0.0f;
-                float end = query.empty() ? hotList(px + 14.0f, contentTop, sizeX - 28.0f, listTop, listTop, true)
-                                          : results(px + 14.0f, contentTop, sizeX - 28.0f, listTop, listTop, true);
+                float end = query.empty() ? hotList(px + 10.0f, contentTop, sizeX - 20.0f, listTop, listTop, true)
+                                          : results(px + 10.0f, contentTop, sizeX - 20.0f, listTop, listTop, true);
                 contentH = end - contentTop;
                 UiRender::alphaMul = visible;
             } else {
@@ -613,5 +654,18 @@ namespace SearchOverlay {
 
     bool isOpen() {
         return opened;
+    }
+
+    bool hotSearchEnabled() {
+        if (hotSearchState < 0) {
+            hotSearchState = Config::data().value("searchHot", false) ? 1 : 0;
+        }
+        return hotSearchState == 1;
+    }
+
+    void setHotSearchEnabled(bool on) {
+        hotSearchState = on ? 1 : 0;
+        Config::data()["searchHot"] = on;
+        Config::save();
     }
 }

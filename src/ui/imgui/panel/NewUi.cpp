@@ -242,17 +242,16 @@ namespace NewUi {
         if (touchActive && io.MouseDown[0]) {
             float dx = mouseX - touchStartX;
             float dy = mouseY - touchStartY;
-            if (!touchSwipe && std::abs(dy) > 9.0f && std::abs(dy) > std::abs(dx) &&
-                draggingSlider.empty() && draggingPicker.empty() && scrollDragOwner.empty() &&
-                !UiInput::isFocused(INPUT_TEXT)) {
+            if (!touchSwipe && std::abs(dy) > 9.0f && std::abs(dy) > std::abs(dx) && draggingSlider.empty() &&
+                draggingPicker.empty() && scrollDragOwner.empty() && !UiInput::isFocused(INPUT_TEXT)) {
                 touchSwipe = true;
                 clickArmed = false;
             }
             if (touchSwipe) {
                 touchWheel = io.MouseDelta.y / std::max(1.0f, UiRender::unit() * UiRender::uiScale * 46.0f);
-            } else if (!touchHoldSent && ImGui::GetTime() - touchStartedAt >= 0.55 &&
-                       std::abs(dx) < 9.0f && std::abs(dy) < 9.0f && draggingSlider.empty() &&
-                       draggingPicker.empty() && scrollDragOwner.empty()) {
+            } else if (!touchHoldSent && ImGui::GetTime() - touchStartedAt >= 0.55 && std::abs(dx) < 9.0f &&
+                       std::abs(dy) < 9.0f && draggingSlider.empty() && draggingPicker.empty() &&
+                       scrollDragOwner.empty()) {
                 touchHoldSent = true;
                 clickArmed = false;
                 rightClick = true;
@@ -943,10 +942,9 @@ namespace NewUi {
                 m.w = UiFont::width(m.shown, UiFont::MEDIUM, m.fontSize) + m.padX * 2.0f;
                 return m;
             }
-            float maxTextW = lx > 0.0f ? std::min(460.0f, std::max(180.0f, lx - m.margin * 2.0f - m.padX * 2.0f))
-                                       : 460.0f;
-            if (text.find('\n') == std::string::npos &&
-                UiFont::width(text, UiFont::MEDIUM, m.fontSize) <= maxTextW) {
+            float maxTextW =
+                    lx > 0.0f ? std::min(460.0f, std::max(180.0f, lx - m.margin * 2.0f - m.padX * 2.0f)) : 460.0f;
+            if (text.find('\n') == std::string::npos && UiFont::width(text, UiFont::MEDIUM, m.fontSize) <= maxTextW) {
                 m.shown = text;
                 m.w = UiFont::width(m.shown, UiFont::MEDIUM, m.fontSize) + m.padX * 2.0f;
                 return m;
@@ -1174,10 +1172,9 @@ namespace NewUi {
         }
         float checkColumn = UiState::motion("popup#checks", popupMulti && anySelected ? 1.0f : 0.0f, 16.0f);
         float textIndent = 14.0f + 20.0f * checkColumn;
-        float sizeX =
-                std::max(popupWidth,
-                         widest + textIndent + 20 + (total > maxVisible ? 12 : 0) + (choice->reorderable() ? 24 : 0) +
-                                 (controlW > 0.0f ? controlW + 16.0f : 0.0f));
+        float sizeX = std::max(popupWidth,
+                               widest + textIndent + 20 + (total > maxVisible ? 12 : 0) +
+                                       (choice->reorderable() ? 24 : 0) + (controlW > 0.0f ? controlW + 16.0f : 0.0f));
         float searchH = search ? POPUP_SEARCH_H : 0.0f;
         float fullH = std::min(total, maxVisible) * 32.0f + 8.0f + searchH;
         float fitH = std::min(std::max(count, 1), maxVisible) * 32.0f + 8.0f + searchH;
@@ -2142,7 +2139,9 @@ namespace NewUi {
     void openMenu(const std::string& owner, std::function<MenuItems()> items, float x, float y, float minWidth) {
         ActionMenuItem::resetConfirmation();
         if (hooks.openMenu && hooks.openMenu(owner, items, x, y)) {
-            closeMenu();
+            if (!menuOwner.empty()) {
+                UiOverlays::close(UiOverlays::menu);
+            }
             return;
         }
         if (owner == menuOwner) {
@@ -2182,6 +2181,9 @@ namespace NewUi {
     void closeMenu() {
         if (!menuOwner.empty()) {
             UiOverlays::close(UiOverlays::menu);
+        }
+        if (hooks.closeMenu) {
+            hooks.closeMenu();
         }
     }
 

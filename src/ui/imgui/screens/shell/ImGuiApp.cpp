@@ -12,6 +12,7 @@
 #include "ui/imgui/screens/shell/Logo.h"
 #include "ui/imgui/screens/shell/MiniAnchor.h"
 #include "ui/imgui/screens/shell/MusicDrop.h"
+#include "ui/imgui/screens/shell/PopupMenu.h"
 #include "ui/imgui/screens/shell/SvgIcon.h"
 #include "ui/imgui/screens/shell/TaskbarControls.h"
 #include "ui/imgui/screens/player/MiniBar.h"
@@ -237,114 +238,6 @@ namespace {
         PostMessageW(hwnd, WM_NULL, 0, 0);
         DestroyMenu(menu);
         return chosen;
-    }
-
-    void syncNativeMenuTheme(bool dark) {
-        using SetPreferredAppModeFn = int(WINAPI*)(int);
-        using FlushMenuThemesFn = void(WINAPI*)();
-        static HMODULE uxtheme = []() -> HMODULE {
-            HMODULE mod = GetModuleHandleW(L"uxtheme.dll");
-            return mod != nullptr ? mod : LoadLibraryW(L"uxtheme.dll");
-        }();
-        static auto setPreferredAppMode = uxtheme != nullptr
-                ? reinterpret_cast<SetPreferredAppModeFn>(GetProcAddress(uxtheme, MAKEINTRESOURCEA(135)))
-                : nullptr;
-        static auto flushMenuThemes = uxtheme != nullptr
-                ? reinterpret_cast<FlushMenuThemesFn>(GetProcAddress(uxtheme, MAKEINTRESOURCEA(136)))
-                : nullptr;
-        if (setPreferredAppMode != nullptr) {
-            setPreferredAppMode(dark ? 2 : 3);
-        }
-        if (flushMenuThemes != nullptr) {
-            flushMenuThemes();
-        }
-    }
-
-    std::string escapeMenuText(const std::string& text) {
-        std::string out;
-        out.reserve(text.size());
-        for (char ch : text) {
-            if (ch == '&') {
-                out += "&&";
-            } else {
-                out += ch;
-            }
-        }
-        return out;
-    }
-
-    void populateMenu(HMENU menu, const MenuItems& items, std::vector<std::shared_ptr<MenuItem>>& actions) {
-        for (const std::shared_ptr<MenuItem>& item : items) {
-            if (item == nullptr) {
-                continue;
-            }
-            if (item->itemSeparator()) {
-                AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-                continue;
-            }
-            std::wstring label = Text::widen(escapeMenuText(item->itemText()));
-            UINT state = item->itemEnabled() ? MF_ENABLED : MF_GRAYED;
-            std::vector<std::shared_ptr<MenuItem>> children = item->itemChildren();
-            if (!children.empty()) {
-                HMENU sub = CreatePopupMenu();
-                if (sub != nullptr) {
-                    populateMenu(sub, children, actions);
-                    AppendMenuW(menu, MF_POPUP | state, (UINT_PTR) sub, label.c_str());
-                }
-                continue;
-            }
-            actions.push_back(item);
-            UINT id = (UINT) actions.size();
-            AppendMenuW(menu, MF_STRING | state, id, label.c_str());
-        }
-    }
-
-    void runNativeMenu(HWND hwnd, const std::function<MenuItems()>& builder, bool dark) {
-        if (!builder) {
-            return;
-        }
-        POINT at = {};
-        GetCursorPos(&at);
-        while (true) {
-            MenuItems items = builder();
-            if (items.empty()) {
-                ActionMenuItem::resetConfirmation();
-                break;
-            }
-            HMENU menu = CreatePopupMenu();
-            if (menu == nullptr) {
-                ActionMenuItem::resetConfirmation();
-                break;
-            }
-            syncNativeMenuTheme(dark);
-            std::vector<std::shared_ptr<MenuItem>> actions;
-            populateMenu(menu, items, actions);
-            if (actions.empty()) {
-                DestroyMenu(menu);
-                ActionMenuItem::resetConfirmation();
-                break;
-            }
-            SetForegroundWindow(hwnd);
-            SetTimer(hwnd, TRAY_TIMER, TRAY_POLL_MS, nullptr);
-            UINT chosen = (UINT) TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTBUTTON, at.x, at.y, 0, hwnd,
-                                                nullptr);
-            KillTimer(hwnd, TRAY_TIMER);
-            PostMessageW(hwnd, WM_NULL, 0, 0);
-            DestroyMenu(menu);
-            if (chosen == 0 || chosen > actions.size()) {
-                ActionMenuItem::resetConfirmation();
-                break;
-            }
-            std::shared_ptr<MenuItem> picked = actions[chosen - 1];
-            auto* actionItem = dynamic_cast<ActionMenuItem*>(picked.get());
-            bool needsConfirm = actionItem != nullptr && actionItem->confirm && !actionItem->armed();
-            picked->itemRun();
-            if (needsConfirm && actionItem->armed()) {
-                continue;
-            }
-            ActionMenuItem::resetConfirmation();
-            break;
-        }
     }
 
     bool cloaked(HWND hwnd) {
@@ -627,14 +520,14 @@ namespace ImGuiApp {
         Appearance::load();
         ThemeShaders::startup();
         MainWindow::init();
-        std::function<MenuItems()> pendingNativeMenu;
         NewUi::hooks.openMenu = [&](const std::string&, std::function<MenuItems()> items, float, float) {
             if (!MiniPlayer::active()) {
                 return false;
             }
-            pendingNativeMenu = std::move(items);
+            PopupMenu::open(window.hwnd, std::move(items));
             return true;
         };
+        NewUi::hooks.closeMenu = [] { PopupMenu::close(); };
         Services::start();
         window.imguiContext = ImGui::GetCurrentContext();
         DesktopLyrics::setHost(window.hwnd);
@@ -882,7 +775,7 @@ namespace ImGuiApp {
             }
             ImGui::NewFrame();
             UiState::beginFrame();
-            if (interacted() || MusicDrop::active()) {
+            if (interacted() || MusicDrop::active() || PopupMenu::active()) {
                 lastInput = std::chrono::steady_clock::now();
             }
             Services::poll();
@@ -898,6 +791,11 @@ namespace ImGuiApp {
             bool claimed = routeLyricsPointer(lyricsCursor);
             bool restoreCursor = lyricsCursor && !claimed && restoreMainPointer(window.hwnd);
             lyricsCursor = claimed;
+            if (PopupMenu::coversCursor()) {
+                ImGuiIO& io = ImGui::GetIO();
+                io.MousePos = ImVec2(-FLT_MAX, -FLT_MAX);
+                io.MouseDelta = ImVec2(0.0f, 0.0f);
+            }
             LyricsExport::frame(false);
             UiRender::uiScale = scale / (float) UiRender::guiScale();
             UiRender::begin(ImGui::GetForegroundDrawList());
@@ -954,22 +852,9 @@ namespace ImGuiApp {
                 }
             }
             if (!MiniPlayer::active()) {
-                pendingNativeMenu = nullptr;
+                PopupMenu::close();
             }
-            if (pendingNativeMenu && !ImGui::GetIO().MouseDown[ImGuiMouseButton_Right]) {
-                auto builder = std::move(pendingNativeMenu);
-                pendingNativeMenu = nullptr;
-                runNativeMenu(window.hwnd, builder, !UiTheme::isLight());
-                ImGuiIO& io = ImGui::GetIO();
-                io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
-                io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
-                io.AddMouseButtonEvent(ImGuiMouseButton_Middle, false);
-                NewUi::mouseDown = false;
-                NewUi::pendingClick = false;
-                NewUi::pendingRelease = false;
-                NewUi::rightClick = false;
-                NewUi::middleClick = false;
-            }
+            PopupMenu::frame(scale);
             if (!window.minimized() && MiniPlayer::takeChange()) {
                 applyMini();
             }
@@ -1127,7 +1012,7 @@ namespace ImGuiApp {
             bool lively = pageAnimating() || sinceMs(lastInput) < INPUT_GRACE_MS;
             bool watched = UiState::live() && sighted;
             double themeMs = ThemeRuntime::frameInterval(focused, sighted, frameMs);
-            bool full = MusicDrop::active() || watched || (lively && focused);
+            bool full = MusicDrop::active() || PopupMenu::active() || watched || (lively && focused);
             double mainGap = full ? 0.0 : themeMs > 0.0 ? themeMs : lively ? BACKGROUND_FRAME_MS : IDLE_FRAME_MS;
             nextMain = started +
                     std::chrono::duration_cast<std::chrono::steady_clock::duration>(
@@ -1145,6 +1030,7 @@ namespace ImGuiApp {
         }
 
         NewUi::hooks.openMenu = nullptr;
+        NewUi::hooks.closeMenu = nullptr;
         window.onModalFrame = nullptr;
         window.onClose = nullptr;
         MusicDrop::detach();
@@ -1152,6 +1038,7 @@ namespace ImGuiApp {
         Config::save();
 
         LyricsExport::shutdown();
+        PopupMenu::shutdown();
         DesktopLyrics::shutdown();
         UiImages::shutdown();
         Covers::shutdown();

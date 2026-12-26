@@ -177,6 +177,9 @@ namespace SvgIcon {
                 case Shape::Crown:
                     body = R"(<path d="M11.562 3.266a.5.5 0 0 1 .876 0L15.39 8.87a1 1 0 0 0 1.516.294L21.183 5.5a.5.5 0 0 1 .798.519l-2.834 10.246a1 1 0 0 1-.956.734H5.81a1 1 0 0 1-.957-.734L2.02 6.02a.5.5 0 0 1 .798-.519l4.276 3.664a1 1 0 0 0 1.516-.294z"/><path d="M5 21h14"/>)";
                     break;
+                case Shape::Sparkle:
+                    body = R"(<path fill="#ffffff" stroke="none" d="M12 2.2C13.2 7.4 16.6 10.8 21.8 12C16.6 13.2 13.2 16.6 12 21.8C10.8 16.6 7.4 13.2 2.2 12C7.4 10.8 10.8 7.4 12 2.2Z"/>)";
+                    break;
                 case Shape::PictureInPicture:
                     body = R"(<path d="M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4"/><rect width="10" height="7" x="12" y="13" rx="2"/>)";
                     break;

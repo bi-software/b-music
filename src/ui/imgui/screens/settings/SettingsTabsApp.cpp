@@ -18,6 +18,7 @@
 #include "ui/imgui/screens/player/MiniPlayer.h"
 #include "ui/imgui/screens/player/PlayerBar.h"
 #include "ui/imgui/screens/player/PlayerTools.h"
+#include "ui/imgui/screens/search/SearchOverlay.h"
 #include "ui/imgui/screens/settings/FontPicker.h"
 #include "ui/imgui/screens/settings/ThemeManager.h"
 #include "ui/imgui/screens/shell/Appearance.h"
@@ -567,10 +568,9 @@ namespace SettingsScreen::detail {
                                      "settings#themeDark", "暗色主题", "暗色 深色 主题 dark theme",
                                      [](float y, bool blocked, float w) { systemThemeRow(true, y, blocked, w); },
                                      DEVICE_W, ThemeRuntime::followsSystem),
-                             Row::toggle(
-                                     "settings#themeFollowSystem", "主题跟随系统", ThemeRuntime::followsSystem,
-                                     ThemeRuntime::setFollowSystem,
-                                     "主题 跟随系统 深色 浅色 亮色 暗色 system theme"),
+                             Row::toggle("settings#themeFollowSystem", "主题跟随系统", ThemeRuntime::followsSystem,
+                                         ThemeRuntime::setFollowSystem,
+                                         "主题 跟随系统 深色 浅色 亮色 暗色 system theme"),
                      };
                  }},
                 {"look.themeColor", "主题配色",
@@ -774,6 +774,16 @@ namespace SettingsScreen::detail {
                                      [] { return configFlag("desktopIconProgress", true); },
                                      [](bool on) { setConfigFlag("desktopIconProgress", on); },
                                      "任务栏 程序坞 进度 桌面 dock taskbar progress"),
+                     };
+                 }},
+                {"general.search", "搜索",
+                 [] {
+                     return std::vector<Row>{
+                             Row::toggle(
+                                     "settings#searchHot", "获取搜索热词与热搜榜",
+                                     [] { return SearchOverlay::hotSearchEnabled(); },
+                                     [](bool on) { SearchOverlay::setHotSearchEnabled(on); },
+                                     "热搜 热词 搜索 推荐 hot search"),
                      };
                  }},
                 {"general.network", "网络",

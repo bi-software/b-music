@@ -122,7 +122,7 @@ namespace AccountPage {
         }
 
         std::string dateOf(std::int64_t ms) {
-            std::time_t seconds = (std::time_t) (ms / 1000);
+            std::time_t seconds = (std::time_t)(ms / 1000);
             std::tm local{};
 #if defined(_WIN32)
             if (localtime_s(&local, &seconds) != 0) {
@@ -389,9 +389,9 @@ namespace AccountPage {
                 UiWidgets::icon(Ui::glyph(Icon::CROWN), x + 22.0f, y + ROW_H * 0.5f, UiTheme::textMuted(), 11.0f);
             }
             float cursor = textStart(x);
-            if (badgeWidth(false) > 0.0f) {
-                badge(cursor, y + ROW_H * 0.5f, false);
-                cursor += badgeWidth(false) + 8.0f;
+            if (badgeWidth(true) > 0.0f) {
+                badge(cursor, y + ROW_H * 0.5f, true);
+                cursor += badgeWidth(true) + 8.0f;
             }
             std::string status;
             switch (profile.membership) {
