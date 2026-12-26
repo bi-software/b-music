@@ -22,7 +22,8 @@ public:
         std::vector<std::uint8_t> rgba;
     };
 
-    MediaSession(std::string url, std::int64_t size, int sampleRate, bool video, double start, bool analyse = true);
+    MediaSession(std::string url, std::int64_t size, int sampleRate, bool video, double start, bool analyse = true,
+                 double minimumSeconds = 0.0);
     ~MediaSession();
     MediaSession(const MediaSession&) = delete;
     MediaSession& operator=(const MediaSession&) = delete;
@@ -43,6 +44,7 @@ public:
     bool buffering() const;
     bool ended() const;
     bool failed() const;
+    bool tooShort() const;
     bool fileMissing() const;
     float buffered() const;
     bool hasVideo() const;
@@ -70,6 +72,7 @@ private:
     bool wantVideo = false;
     bool analysed = true;
     double startAt = 0.0;
+    double minimumSeconds = 0.0;
 
     std::unique_ptr<ByteSource> stream;
     std::unique_ptr<Decoder> decoder;
