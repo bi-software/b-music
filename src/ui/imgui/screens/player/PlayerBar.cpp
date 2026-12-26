@@ -288,8 +288,7 @@ namespace PlayerBar {
             }
         };
 
-        void qualityMenu(float right, float bottom) {
-            Account::refreshQualityRights();
+        MenuItems qualityItems() {
             MenuItems items;
             if (isLocalPlayback()) {
                 items.push_back(ActionMenuItem::make(localQualityLabel(), Icon::CHECK));
@@ -308,7 +307,13 @@ namespace PlayerBar {
                     items.push_back(std::make_shared<QualityItem>((Player::Quality) i));
                 }
             }
-            NewUi::openMenuAbove(QUALITY_MENU, items, right, bottom, 150.0f);
+            return items;
+        }
+
+        void qualityMenu(const std::string& owner, float right, float bottom) {
+            Account::refreshMembership();
+            Account::refreshQualityRights();
+            NewUi::openMenuAbove(owner, qualityItems, right, bottom, 150.0f);
         }
 
         std::string speedLabel(double speed) {
@@ -609,7 +614,7 @@ namespace PlayerBar {
                     if (MusicRows::shapeButton("player#quality", (int) SvgIcon::Shape::Quality, hint, x, cy, ICON_SIZE,
                                                menuOpen ? UiTheme::textPrimary() : UiTheme::textMuted(),
                                                UiTheme::textPrimary(), blocked)) {
-                        qualityMenu(x + HIT * 0.5f, cy - HIT * 0.5f - 4.0f);
+                        qualityMenu(QUALITY_MENU, x + HIT * 0.5f, cy - HIT * 0.5f - 4.0f);
                     }
                     break;
                 }
@@ -841,7 +846,7 @@ namespace PlayerBar {
                     break;
                 case Tool::Quality:
                     closeOverflow();
-                    qualityMenu(overflowAnchorX + HIT * 0.5f, overflowAnchorBottom + 2.0f);
+                    qualityMenu(QUALITY_MENU, overflowAnchorX + HIT * 0.5f, overflowAnchorBottom + 2.0f);
                     break;
                 case Tool::Speed:
                     closeOverflow();
@@ -1207,6 +1212,18 @@ namespace PlayerBar {
                                    ICON_SIZE, queueOpen ? hover : rest, hover, blocked)) {
             QueuePanel::toggle();
         }
+    }
+
+    std::string qualityHint() {
+        return qualityTooltip();
+    }
+
+    bool qualityMenuOpen(const std::string& owner) {
+        return !owner.empty() && NewUi::menuOwner == owner;
+    }
+
+    void openQualityMenu(const std::string& owner, float right, float bottom) {
+        qualityMenu(owner, right, bottom);
     }
 
     bool visible() {

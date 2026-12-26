@@ -323,6 +323,8 @@ namespace NewUi {
                   float y, float minWidth = 160.0f);
     void openMenu(const std::string& owner, const std::vector<std::shared_ptr<MenuItem>>& items, float x, float y,
                   float minWidth = 160.0f);
+    void openMenuAbove(const std::string& owner, std::function<std::vector<std::shared_ptr<MenuItem>>()> items,
+                       float right, float bottom, float minWidth = 160.0f);
     void openMenuAbove(const std::string& owner, const std::vector<std::shared_ptr<MenuItem>>& items, float right,
                        float bottom, float minWidth = 160.0f);
     void closeMenu();
