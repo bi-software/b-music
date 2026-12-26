@@ -189,6 +189,7 @@ namespace SettingsScreen {
         void qualitySelect(bool download, float y, bool blocked, float width) {
             auto choice = std::make_shared<QualityChoice>(download);
             if (select(choice->owner, choice, y, blocked, width)) {
+                Account::refreshMembership();
                 Account::refreshQualityRights();
             }
         }

@@ -8,6 +8,7 @@
 #include "app/player/Player.h"
 #include "app/system/Config.h"
 #include "ui/imgui/overlay/UiOverlays.h"
+#include "ui/imgui/screens/player/PlayerBar.h"
 #include "ui/imgui/screens/player/VolumeControl.h"
 #include "ui/imgui/screens/shell/Page.h"
 #include "ui/imgui/screens/shell/SvgIcon.h"
@@ -30,6 +31,7 @@ namespace LyricsView {
         constexpr float RAIL_GAP = 4.0f;
         constexpr float VOLUME_W = VolumeControl::Panel::WIDTH;
         constexpr float VOLUME_GAP = 8.0f;
+        const char* const QUALITY_MENU = "lyrics#quality";
 
         LyricsScroll::View page;
         LyricsScroll::View offlinePage;
@@ -107,6 +109,28 @@ namespace LyricsView {
             }
         }
 
+        void qualityButton(float x, float y, float menuRight, float menuBottom, bool blocked) {
+            bool menuOpen = PlayerBar::qualityMenuOpen(QUALITY_MENU);
+            bool hovered = !blocked && NewUi::hit(x, y, TOGGLE, TOGGLE);
+            float lit = UiState::motion("lyrics#quality", hovered || menuOpen ? 1.0f : 0.0f, 18.0f);
+            SvgIcon::draw(SvgIcon::Shape::Quality, x + TOGGLE * 0.5f, y + TOGGLE * 0.5f, 17.0f,
+                          white(0.62f + 0.38f * lit));
+            if (hovered) {
+                UiCursor::hand();
+                if (!menuOpen) {
+                    Page::tooltip(PlayerBar::qualityHint(), x, y, TOGGLE, TOGGLE);
+                }
+                if (NewUi::rightClick) {
+                    NewUi::rightClick = false;
+                }
+            }
+            if (!blocked && NewUi::click(x, y, TOGGLE, TOGGLE)) {
+                UiSound::request(UiSound::TICK);
+                volume.close();
+                PlayerBar::openQualityMenu(QUALITY_MENU, menuRight, menuBottom);
+            }
+        }
+
         void desktopButton(float x, float y, bool blocked) {
             bool on = DesktopLyrics::enabled();
             bool hovered = !blocked && NewUi::hit(x, y, TOGGLE, TOGGLE);
@@ -143,6 +167,7 @@ namespace LyricsView {
             float romanizationY = 0.0f;
             float volumeY = 0.0f;
             float panelX = 0.0f;
+            float qualityY = 0.0f;
             float desktopY = 0.0f;
             float modeY = 0.0f;
             float exportY = 0.0f;
@@ -168,9 +193,10 @@ namespace LyricsView {
             }
             rail.volumeY = cursorY;
             rail.panelX = rail.x - VOLUME_GAP - VOLUME_W;
+            rail.qualityY = rail.volumeY - TOGGLE - TOGGLE_GAP;
             rail.desktop = DesktopLyrics::supported();
-            rail.desktopY = rail.volumeY - TOGGLE - TOGGLE_GAP;
-            rail.modeY = (rail.desktop ? rail.desktopY : rail.volumeY) - TOGGLE - TOGGLE_GAP;
+            rail.desktopY = rail.qualityY - TOGGLE - TOGGLE_GAP;
+            rail.modeY = (rail.desktop ? rail.desktopY : rail.qualityY) - TOGGLE - TOGGLE_GAP;
             rail.exporting = LyricsExport::available() || LyricsExport::running();
             rail.exportY = rail.modeY - TOGGLE - TOGGLE_GAP;
             return rail;
@@ -180,6 +206,7 @@ namespace LyricsView {
             return (rail.translation && NewUi::rawHit(rail.x, rail.translationY, TOGGLE, TOGGLE)) ||
                     (rail.romanization && NewUi::rawHit(rail.x, rail.romanizationY, TOGGLE, TOGGLE)) ||
                     (rail.desktop && NewUi::rawHit(rail.x, rail.desktopY, TOGGLE, TOGGLE)) ||
+                    NewUi::rawHit(rail.x, rail.qualityY, TOGGLE, TOGGLE) ||
                     NewUi::rawHit(rail.x, rail.volumeY, TOGGLE, TOGGLE) ||
                     NewUi::rawHit(rail.x, rail.modeY, TOGGLE, TOGGLE) ||
                     (rail.exporting && NewUi::rawHit(rail.x, rail.exportY, TOGGLE, TOGGLE)) ||
@@ -232,6 +259,7 @@ namespace LyricsView {
             volumePanel(rail.panelX, rail.volumeY, rail.x, rail.volumeY, blocked);
             blocked = blocked || volume.dragging;
             volumeButton(rail.x, rail.volumeY, blocked);
+            qualityButton(rail.x, rail.qualityY, rail.x - VOLUME_GAP, rail.qualityY + TOGGLE, blocked);
             if (rail.desktop) {
                 desktopButton(rail.x, rail.desktopY, blocked);
             }
@@ -271,6 +299,8 @@ namespace LyricsView {
         volumePanel(panelX, panelY, volumeX, y, blocked);
         blocked = blocked || volume.dragging;
         volumeButton(volumeX, y, blocked);
+        x -= TOGGLE + TOGGLE_GAP;
+        qualityButton(x, y, x + TOGGLE, y - 6.0f, blocked);
         x -= TOGGLE + TOGGLE_GAP;
         if (DesktopLyrics::supported()) {
             desktopButton(x, y, blocked);

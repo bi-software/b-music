@@ -2161,13 +2161,18 @@ namespace NewUi {
         UiState::remove("contextMenu#open");
     }
 
-    void openMenuAbove(const std::string& owner, const std::vector<std::shared_ptr<MenuItem>>& items, float right,
-                       float bottom, float minWidth) {
+    void openMenuAbove(const std::string& owner, std::function<MenuItems()> items, float right, float bottom,
+                       float minWidth) {
         bool closing = owner == menuOwner;
-        openMenu(owner, items, right, bottom, minWidth);
+        openMenu(owner, std::move(items), right, bottom, minWidth);
         if (!closing) {
             menuFromCorner = true;
         }
+    }
+
+    void openMenuAbove(const std::string& owner, const std::vector<std::shared_ptr<MenuItem>>& items, float right,
+                       float bottom, float minWidth) {
+        openMenuAbove(owner, std::function<MenuItems()>([items] { return items; }), right, bottom, minWidth);
     }
 
     void openMenu(const std::string& owner, const MenuItems& items, float x, float y, float minWidth) {

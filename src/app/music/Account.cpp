@@ -180,7 +180,7 @@ namespace Account {
     }
 
     void refreshMembership() {
-        if (!signedIn() || Clock::now() < refreshAt) {
+        if (!signedIn() || restoring() || !MusicApi::ready() || Clock::now() < refreshAt) {
             return;
         }
         refreshAt = Clock::time_point::max();
