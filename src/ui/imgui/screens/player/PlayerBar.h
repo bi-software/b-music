@@ -26,6 +26,7 @@ namespace PlayerBar {
     std::string clock(double seconds);
     void controls(const std::string& scope, float cx, float cy, bool blocked, uint32_t rest, uint32_t hover);
     std::string qualityHint();
+    std::string equalizerHint();
     bool qualityMenuOpen(const std::string& owner);
     void openQualityMenu(const std::string& owner, float right, float bottom);
 }
