@@ -974,6 +974,13 @@ namespace Player {
             return true;
         }
 
+        double minimumPlaybackSeconds(std::string_view source, std::int64_t durationMs) {
+            if (source != "kuwo" || durationMs < 30000) {
+                return 0.0;
+            }
+            return 20.0;
+        }
+
         void notifySource() {
             if (pendingSource.empty() || status != State::Playing || at >= list.size() || !session->opened() ||
                 session->buffering() || session->ended()) {
@@ -1040,8 +1047,9 @@ namespace Player {
                             return;
                         }
                         const PlayUrlInfo& info = *result;
+                        double minimumSeconds = minimumPlaybackSeconds(info.source, list[at].durationMs);
                         session = std::make_shared<MediaSession>(info.url, info.size, AudioOutput::sampleRate(), false,
-                                                                 begin);
+                                                                 begin, true, minimumSeconds);
                         bool running = autoplay && !suspended;
                         session->setPaused(!running);
                         if (!suspended) {
@@ -1958,6 +1966,10 @@ namespace Player {
             copyrightNotified = false;
         }
         if (session->failed()) {
+            if (session->tooShort()) {
+                skip("网易云和酷我均无法播放完整版，已跳过");
+                return;
+            }
             if (hijackedNow && at < list.size() && list[at].file.empty()) {
                 fallbackHijackToCloud();
                 return;
