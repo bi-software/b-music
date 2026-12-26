@@ -1,4 +1,5 @@
 #include "ui/imgui/screens/settings/FontPicker.h"
+#include "app/system/Notices.h"
 #include "ui/imgui/panel/FontCatalog.h"
 #include "ui/imgui/panel/Icon.h"
 #include "ui/imgui/panel/NewUi.h"
@@ -13,13 +14,16 @@
 #include "ui/imgui/panel/UiWidgets.h"
 #include "ui/imgui/screens/lyrics/LyricFonts.h"
 #include "ui/imgui/screens/shell/Dialog.h"
+#include "ui/imgui/screens/shell/FileDialog.h"
 #include "ui/imgui/screens/shell/Page.h"
 #include "ui/imgui/screens/theme/ThemeFonts.h"
 #include "ui/imgui/widget/InputWidget.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace FontPicker {
@@ -51,12 +55,38 @@ namespace FontPicker {
         int slot = 0;
         bool uiMode = false;
         LyricFonts::Choice picked;
+        std::string removeFile;
+        std::string removeName;
         std::vector<int> shown;
         std::string builtQuery;
         bool built = false;
         bool reveal = false;
+        unsigned int session = 0;
         Lane familyLane;
         Lane styleLane;
+
+        using Clock = std::chrono::steady_clock;
+        constexpr auto SLIDE_IN = std::chrono::milliseconds(300);
+        constexpr auto COUNTDOWN = std::chrono::milliseconds(3000);
+        constexpr auto SLIDE_OUT = std::chrono::milliseconds(230);
+
+        struct LyricPrompt {
+            int source = -1;
+            Clock::time_point start;
+            Clock::time_point leave;
+            float remaining = 1.0f;
+        } prompt;
+
+        void applyLyricFont() {
+            auto previous = LyricFonts::current(slot);
+            if (previous.file == picked.file && previous.face == picked.face && previous.weight == picked.weight) {
+                return;
+            }
+            LyricFonts::set(slot, picked);
+            auto now = Clock::now();
+            prompt = {slot, now, now + SLIDE_IN + COUNTDOWN};
+            UiState::keepAnimating();
+        }
 
         std::string lowered(const std::string& text) {
             std::string out = text;
@@ -76,7 +106,7 @@ namespace FontPicker {
             if (picked.file.empty()) {
                 return false;
             }
-            if (picked.name == family.name) {
+            if (!family.imported && picked.name == family.name) {
                 return true;
             }
             return std::any_of(family.styles.begin(), family.styles.end(), [](const FontCatalog::Style& style) {
@@ -127,6 +157,29 @@ namespace FontPicker {
             picked.face = style.face;
             picked.weight = style.weight;
             preview();
+        }
+
+        int preferredWeight() {
+            return uiMode ? UI_HEFT : (slot == UiFont::LYRIC_MOTION ? MOTION_HEFT : SCROLL_HEFT);
+        }
+
+        void importFont() {
+            FileDialog::openFiles("导入 TTF 字体", {{"TrueType 字体", {"ttf"}}}, false, [id = session](const auto& paths) {
+                if (id != session || !Dialog::isOpen(DIALOG) || !removeFile.empty()) {
+                    return;
+                }
+                std::string error;
+                const auto* family = FontCatalog::importTtf(paths.front(), error);
+                if (!family) {
+                    Notices::add(Notices::Kind::Failed, error, 3000);
+                    return;
+                }
+                UiInput::set(FIND, "");
+                built = false;
+                reveal = true;
+                styleLane = Lane();
+                choose(*family, *FontCatalog::pick(*family, preferredWeight()));
+            });
         }
 
         float scroll(Lane& lane, float x, float y, float w, float h, float content) {
@@ -216,10 +269,16 @@ namespace FontPicker {
                 int index = shown[(size_t) (i - (leading ? 1 : 0))];
                 const FontCatalog::Family& family = all[(size_t) index];
                 bool selected = holds(family);
-                if (row("fontPicker#family#" + std::to_string(index), family.name, x, rowY, rowW, selected, inside) &&
+                float nameW = family.imported ? rowW - ROW : rowW;
+                if (family.imported && Page::iconButton("fontPicker#remove#" + std::to_string(index), Icon::TRASH,
+                                                        "删除导入字体", x + nameW, rowY + 1.0f, !inside)) {
+                    removeFile = family.styles.front().file;
+                    removeName = family.name + " · " + family.styles.front().name;
+                    UiState::keepAnimating();
+                }
+                if (row("fontPicker#family#" + std::to_string(index), family.name, x, rowY, nameW, selected, inside) &&
                     !selected) {
-                    int preferred = uiMode ? UI_HEFT : (slot == UiFont::LYRIC_MOTION ? MOTION_HEFT : SCROLL_HEFT);
-                    const FontCatalog::Style* style = FontCatalog::pick(family, preferred);
+                    const FontCatalog::Style* style = FontCatalog::pick(family, preferredWeight());
                     if (style != nullptr) {
                         choose(family, *style);
                         styleLane = Lane();
@@ -281,7 +340,75 @@ namespace FontPicker {
             thumb(styleLane, x + w - 3.0f, y, LIST_H, content);
         }
 
+        LyricFonts::Choice currentChoice() {
+            if (!uiMode) {
+                return LyricFonts::current(slot);
+            }
+            auto current = ThemeFonts::userFont();
+            return {current.name, current.style, current.file, current.face, current.weight};
+        }
+
+        void confirmRemoval(float x, float y, float w, float h) {
+            if (Dialog::header(DIALOG, "删除导入字体？", x, y, w)) {
+                return;
+            }
+            auto ui = ThemeFonts::userFont();
+            bool resetUi = ui.file == removeFile || ui.boldFile == removeFile;
+            std::string affected = resetUi ? "界面" : "";
+            std::vector<int> resetLyrics;
+            for (int target : {UiFont::LYRIC_SCROLL, UiFont::LYRIC_MOTION, UiFont::LYRIC_DESKTOP}) {
+                if (LyricFonts::current(target).file == removeFile) {
+                    resetLyrics.push_back(target);
+                    if (!affected.empty()) {
+                        affected += "、";
+                    }
+                    affected += target == UiFont::LYRIC_SCROLL ? "滚动歌词"
+                            : target == UiFont::LYRIC_MOTION ? "动态歌词" : "桌面歌词";
+                }
+            }
+            float left = x + Dialog::PAD;
+            float top = y + Dialog::HEADER;
+            float width = w - 2 * Dialog::PAD;
+            Dialog::note(removeName, left, top, width, false);
+            Dialog::note("仅删除 B Music 保存的副本，原始文件将保留。", left, top + 26, width, false);
+            if (!affected.empty()) {
+                Dialog::note(affected + "将恢复默认字体。", left, top + 52, width, true);
+            }
+            int action = Dialog::footer(x, y, w, h,
+                                        {{"fontPicker#back", "取消"}, {"fontPicker#delete", "确认删除", true}});
+            if (action < 0) {
+                return;
+            }
+            std::string file = std::exchange(removeFile, {});
+            Dialog::resize(DIALOG, WIDTH, HEIGHT);
+            if (action == 0) {
+                return;
+            }
+            if (!FontCatalog::removeImported(file)) {
+                Notices::add(Notices::Kind::Failed, "无法删除字体，请检查文件权限或稍后重试", 3000);
+                return;
+            }
+            if (resetUi) {
+                ThemeFonts::setUserFont({});
+            }
+            for (int target : resetLyrics) {
+                LyricFonts::set(target, {});
+            }
+            if (picked.file == file) {
+                picked = currentChoice();
+                styleLane = Lane();
+                preview();
+            }
+            built = false;
+            reveal = true;
+            Notices::add(Notices::Kind::Done, "已删除导入字体", 1800);
+        }
+
         void body(float x, float y, float w, float h) {
+            if (!removeFile.empty()) {
+                confirmRemoval(x, y, w, h);
+                return;
+            }
             const char* heading = uiMode            ? "界面字体"
                     : slot == UiFont::LYRIC_SCROLL  ? "滚动歌词字体"
                     : slot == UiFont::LYRIC_DESKTOP ? "桌面歌词字体"
@@ -320,6 +447,14 @@ namespace FontPicker {
             UiRender::textLine(sample, left + (width - sampleW) * 0.5f, previewY, PREVIEW_H, UiTheme::textPrimary(),
                                family, PREVIEW_SIZE);
             Dialog::fit(previewY + PREVIEW_H);
+            if (!removeFile.empty()) {
+                Dialog::resize(DIALOG, WIDTH, Dialog::HEADER + 76.0f + Dialog::GAP + Dialog::FOOTER);
+                return;
+            }
+            if (Dialog::button("fontPicker#import", "导入 TTF", left, Dialog::footerTop(y, h),
+                               Dialog::buttonWidth("导入 TTF"), false, !FontCatalog::ready())) {
+                importFont();
+            }
             int pressed =
                     Dialog::footer(x, y, w, h, {{"fontPicker#cancel", "取消"}, {"fontPicker#confirm", "确定", true}});
             if (pressed == 1) {
@@ -345,7 +480,7 @@ namespace FontPicker {
                     }
                     ThemeFonts::setUserFont(choice);
                 } else {
-                    LyricFonts::set(slot, picked);
+                    applyLyricFont();
                 }
                 Dialog::close();
                 return;
@@ -356,6 +491,8 @@ namespace FontPicker {
         }
 
         void closed() {
+            removeFile.clear();
+            session++;
             UiFont::requestLyricFont(UiFont::LYRIC_PREVIEW, UiFont::LyricFont());
             ThemeFonts::suspendUserFont(false);
             if (UiInput::isFocused(FIND)) {
@@ -364,7 +501,63 @@ namespace FontPicker {
         }
     }
 
+    float drawLyricPrompt(float width, float height) {
+        if (prompt.source < 0) {
+            return 0.0f;
+        }
+        auto now = Clock::now();
+        if (now >= prompt.leave + SLIDE_OUT) {
+            prompt = {};
+            return 0.0f;
+        }
+        UiState::keepAnimating();
+        bool leaving = now >= prompt.leave;
+        bool entering = now < prompt.start + SLIDE_IN;
+        auto fraction = [](Clock::duration elapsed, std::chrono::milliseconds duration) {
+            return std::chrono::duration<float>(elapsed) / std::chrono::duration<float>(duration);
+        };
+        float t = leaving ? fraction(prompt.leave + SLIDE_OUT - now, SLIDE_OUT)
+                          : entering ? fraction(now - prompt.start, SLIDE_IN) : 1.0f;
+        float slide = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+        if (prompt.leave == prompt.start + SLIDE_IN + COUNTDOWN) {
+            prompt.remaining = std::clamp(fraction(prompt.leave - now, COUNTDOWN), 0.0f, 1.0f);
+        }
+
+        constexpr float margin = 18.0f;
+        constexpr float h = 94.0f;
+        constexpr float size = 14.0f;
+        const char* text = "将此字体也应用到另外两种歌词吗？";
+        float w = std::max(304.0f, UiFont::width(text, UiFont::MEDIUM, size) + 36.0f);
+        float x = width - (w + margin) * slide;
+        float y = height - h - margin;
+        NewUi::markOverlayUnion(x, y, w, h);
+        UiRender::shadow(x, y, w, h, 12.0f, 14.0f, 4.0f, UiTheme::shadow());
+        UiRender::roundRect(x, y, w, h, 12.0f, UiTheme::menu());
+        UiRender::outline(x, y, w, h, 12.0f, UiTheme::outlineSoft());
+        UiRender::textLine(text, x + margin, y + 14.0f, 22.0f, UiTheme::textPrimary(), UiFont::MEDIUM, size);
+        bool blocked = entering || leaving;
+        bool no = Page::button("lyricPrompt#no", "否", x + w - 142.0f, y + 48.0f, 58.0f, false, blocked, 0, 28.0f);
+        bool yes = Page::button("lyricPrompt#yes", "是", x + w - 76.0f, y + 48.0f, 58.0f, true, blocked, 0, 28.0f);
+        if (prompt.remaining > 0.0f) {
+            float barWidth = (w - 20.0f) * prompt.remaining;
+            UiRender::rect(x + w - 10.0f - barWidth, y + h - 3.0f, barWidth, 2.0f, UiTheme::accent());
+        }
+        if (yes || no) {
+            prompt.leave = now;
+            if (yes) {
+                auto choice = LyricFonts::current(prompt.source);
+                for (int target : {UiFont::LYRIC_SCROLL, UiFont::LYRIC_MOTION, UiFont::LYRIC_DESKTOP}) {
+                    if (target != prompt.source) {
+                        LyricFonts::set(target, choice);
+                    }
+                }
+            }
+        }
+        return h + margin;
+    }
+
     void open(int target) {
+        prompt = {};
         uiMode = false;
         slot = target;
         picked = LyricFonts::current(slot);
@@ -381,13 +574,7 @@ namespace FontPicker {
     void openUi() {
         uiMode = true;
         slot = 0;
-        ThemeFonts::Choice current = ThemeFonts::userFont();
-        picked = LyricFonts::Choice();
-        picked.name = current.name;
-        picked.style = current.style;
-        picked.file = current.file;
-        picked.face = current.face;
-        picked.weight = current.weight;
+        picked = currentChoice();
         built = false;
         reveal = true;
         familyLane = Lane();

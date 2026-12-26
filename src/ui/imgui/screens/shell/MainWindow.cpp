@@ -29,6 +29,7 @@
 #include "ui/imgui/screens/playlist/CreatePlaylistDialog.h"
 #include "app/music/Messages.h"
 #include "app/music/Together.h"
+#include "ui/imgui/screens/settings/FontPicker.h"
 #include "ui/imgui/screens/settings/SettingsScreen.h"
 #include "app/music/MusicSearch.h"
 #include "ui/imgui/screens/mv/MvPage.h"
@@ -221,7 +222,8 @@ namespace MainWindow {
                     Notifications::renderCompact(layoutWidth, layoutHeight);
                 } else {
                     UiWidgets::GlassScope glass(NewUi::overlayGlass);
-                    Notifications::render(layoutWidth, layoutHeight, 0.0f, false, TITLE_HEIGHT + 6.0f);
+                    float inset = FontPicker::drawLyricPrompt(layoutWidth, layoutHeight);
+                    Notifications::render(layoutWidth, layoutHeight, inset, false, TITLE_HEIGHT + 6.0f);
                 }
             }
         };

@@ -1,4 +1,9 @@
 #include "FontCatalog.h"
+#include "app/system/Files.h"
+#include "app/system/Paths.h"
+#include "app/system/Text.h"
+
+#include <core/crypto/crypto.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -931,6 +936,30 @@ namespace FontCatalog {
             }
         }
 
+        std::filesystem::path fontDirectory() {
+            return Paths::dataDirectory() / "fonts";
+        }
+
+        bool managedFile(const std::filesystem::path& path) {
+            const auto stem = Text::fromPath(path.stem());
+            return path.parent_path() == fontDirectory() && path.extension() == ".ttf" && stem.size() == 64 &&
+                    stem.find_first_not_of("0123456789abcdef") == std::string::npos;
+        }
+
+        void sortStyles(Family& family) {
+            std::stable_sort(family.styles.begin(), family.styles.end(), [](const Style& a, const Style& b) {
+                return a.italic != b.italic ? !a.italic : a.heft < b.heft;
+            });
+        }
+
+        Family importedFamily(std::map<std::string, Family>& found) {
+            Family family = std::move(found.begin()->second);
+            sortStyles(family);
+            family.imported = true;
+            family.name += "（导入）";
+            return family;
+        }
+
         bool firstByteWide(const std::string& text) {
             return !text.empty() && ((unsigned char) text[0] & 0x80) != 0;
         }
@@ -938,7 +967,24 @@ namespace FontCatalog {
         void scan() {
             FT_Library library = nullptr;
             std::map<std::string, Family> found;
+            std::vector<Family> out;
             if (FT_Init_FreeType(&library) == 0) {
+                std::error_code ec;
+                std::filesystem::directory_iterator it(fontDirectory(), ec);
+                while (!ec && it != std::filesystem::directory_iterator() && !stopping) {
+                    const auto& path = it->path();
+                    if (path.extension() == ".removed" && managedFile(path.parent_path() / path.stem())) {
+                        std::error_code ignored;
+                        std::filesystem::remove(path, ignored);
+                    } else if (managedFile(path) && it->is_regular_file(ec)) {
+                        std::map<std::string, Family> local;
+                        scanFile(library, it->path(), local);
+                        if (!local.empty()) {
+                            out.push_back(importedFamily(local));
+                        }
+                    }
+                    it.increment(ec);
+                }
                 std::set<std::string> seen;
                 auto considerFile = [&](const std::filesystem::path& path) {
                     try {
@@ -977,12 +1023,9 @@ namespace FontCatalog {
                 }
                 FT_Done_FreeType(library);
             }
-            std::vector<Family> out;
-            out.reserve(found.size());
+            out.reserve(out.size() + found.size());
             for (auto& [key, family] : found) {
-                std::stable_sort(family.styles.begin(), family.styles.end(), [](const Style& a, const Style& b) {
-                    return a.italic != b.italic ? !a.italic : a.heft < b.heft;
-                });
+                sortStyles(family);
                 out.push_back(std::move(family));
             }
             std::stable_sort(out.begin(), out.end(), [](const Family& a, const Family& b) {
@@ -1018,6 +1061,77 @@ namespace FontCatalog {
     const std::vector<Family>& families() {
         ready();
         return listed;
+    }
+
+    const Family* importTtf(const std::filesystem::path& path, std::string& error) {
+        error = "请选择有效的 TTF 文字字体";
+        std::error_code ec;
+        auto size = std::filesystem::file_size(path, ec);
+        if (!ready() || Text::extension(path) != ".ttf" || ec || size < 100 || size > 128 * 1024 * 1024) {
+            return nullptr;
+        }
+        auto data = Files::read(path);
+        if (!data || data->size() != size ||
+            (!data->starts_with(std::string_view("\0\1\0\0", 4)) && !data->starts_with("true"))) {
+            return nullptr;
+        }
+        namespace crypto = b_music_base_ncm::crypto;
+        auto target = fontDirectory() / (crypto::hex_encode(crypto::sha256_bytes(*data)) + ".ttf");
+        std::string file = Text::fromPath(target);
+        FT_Library library = nullptr;
+        if (FT_Init_FreeType(&library) != 0) {
+            return nullptr;
+        }
+        std::map<std::string, Family> found;
+        FT_Face face = nullptr;
+        if (FT_New_Memory_Face(library, reinterpret_cast<const FT_Byte*>(data->data()), (FT_Long) size, 0, &face) == 0) {
+            describe(library, face, file, 0, found);
+            FT_Done_Face(face);
+        }
+        FT_Done_FreeType(library);
+        if (found.empty()) {
+            return nullptr;
+        }
+        if (Files::read(target) != data && !Files::write(target, *data)) {
+            error = "无法保存字体，请检查数据目录权限和磁盘空间";
+            return nullptr;
+        }
+        error.clear();
+        for (const Family& family : listed) {
+            if (!family.styles.empty() && family.styles.front().file == file) {
+                return &family;
+            }
+        }
+        listed.insert(listed.begin(), importedFamily(found));
+        return &listed.front();
+    }
+
+    bool removeImported(const std::string& file) {
+        auto it = std::find_if(listed.begin(), listed.end(), [&](const Family& family) {
+            return family.imported && !family.styles.empty() && family.styles.front().file == file;
+        });
+        if (it == listed.end()) {
+            return false;
+        }
+        auto path = Text::toPath(file);
+        if (!managedFile(path)) {
+            return false;
+        }
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+#if defined(_WIN32)
+        if (ec) {
+            // Windows may keep the preview or active font mapped until the atlas is refreshed.
+            auto pending = path;
+            pending += ".removed";
+            std::filesystem::rename(path, pending, ec);
+        }
+#endif
+        if (ec) {
+            return false;
+        }
+        listed.erase(it);
+        return true;
     }
 
     const Style* pick(const Family& family, int heft) {
