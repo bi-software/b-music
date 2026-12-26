@@ -1388,6 +1388,33 @@ void fallback_mismatched_dynamic_lines(
     std::size_t l_pos = 0;
   };
   std::vector<FallbackPair> fb_pairs;
+  auto is_split_line = [&](std::size_t yi, std::size_t lp, double dist) {
+    auto joins_better = [&](std::size_t other, bool before) {
+      if (y_matched[other] >= 0 || norm_y_vec[other].empty()) {
+        return false;
+      }
+      int sim = 0;
+      const std::string joined = before ? norm_y_vec[other] + norm_y_vec[yi]
+                                        : norm_y_vec[yi] + norm_y_vec[other];
+      const double joined_dist =
+          normalized_distance(joined, norm_l_vec[lp], sim);
+      return joined_dist < dist - 0.1;
+    };
+    for (std::size_t left = yi; left > 0; --left) {
+      if (!trim_str(processed[left - 1].original_lyric).empty()) {
+        if (joins_better(left - 1, true)) {
+          return true;
+        }
+        break;
+      }
+    }
+    for (std::size_t right = yi + 1; right < processed.size(); ++right) {
+      if (!trim_str(processed[right].original_lyric).empty()) {
+        return joins_better(right, false);
+      }
+    }
+    return false;
+  };
   for (std::size_t yi = 0; yi < processed.size(); ++yi) {
     if (y_matched[yi] >= 0 || trim_str(processed[yi].original_lyric).empty()) {
       continue;
@@ -1429,7 +1456,8 @@ void fallback_mismatched_dynamic_lines(
           ellipsis_anomaly && (prefix_cp >= 3 || dist <= 0.75);
       const bool divergence_match = has_norm && dist >= 0.25 && dist <= 0.65 &&
                                     (prefix_cp >= 4 || dt <= 500);
-      if (ellipsis_match || divergence_match) {
+      if ((ellipsis_match || divergence_match) &&
+          !(has_norm && is_split_line(yi, lp, dist))) {
         fb_pairs.push_back({ellipsis_anomaly, dt, dist, yi, lp});
       }
     }

@@ -83,6 +83,9 @@ namespace FontPicker {
                 return;
             }
             LyricFonts::set(slot, picked);
+            if (picked.file.empty()) {
+                return;
+            }
             auto now = Clock::now();
             prompt = {slot, now, now + SLIDE_IN + COUNTDOWN};
             UiState::keepAnimating();
@@ -273,7 +276,7 @@ namespace FontPicker {
                 if (family.imported && Page::iconButton("fontPicker#remove#" + std::to_string(index), Icon::TRASH,
                                                         "删除导入字体", x + nameW, rowY + 1.0f, !inside)) {
                     removeFile = family.styles.front().file;
-                    removeName = family.name + " · " + family.styles.front().name;
+                    removeName = family.name + " " + family.styles.front().name;
                     UiState::keepAnimating();
                 }
                 if (row("fontPicker#family#" + std::to_string(index), family.name, x, rowY, nameW, selected, inside) &&
