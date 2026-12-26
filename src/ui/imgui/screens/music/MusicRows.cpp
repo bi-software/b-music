@@ -272,12 +272,20 @@ namespace MusicRows {
         return UiFont::fitEnd(name, font, size, room) + suffix;
     }
 
+    void truncatedTooltip(const std::string& full, const std::string& shown, float x, float y, float w, float h,
+                          bool blocked) {
+        if (!blocked && !full.empty() && w > 0.0f && shown != full && NewUi::hit(x, y, w, h)) {
+            Page::tooltip(full, x, y, w, h);
+        }
+    }
+
     float queueTitle(const MusicSearch::Song& song, bool missing, float x, float y, float h, float room, int font,
-                     uint32_t ink) {
+                     uint32_t ink, bool blocked) {
         float vipW = vipSpace(song, missing, room);
         auto title = songTitle(song.name, missing, font, UiWidgets::TEXT_CONTROL, room - vipW);
         UiRender::textLine(title, x, y, h, ink, font, UiWidgets::TEXT_CONTROL);
         float titleW = UiFont::width(title, font, UiWidgets::TEXT_CONTROL);
+        truncatedTooltip(songTitle(song.name, missing), title, x, y, titleW, h, blocked);
         if (vipW > 0.0f) {
             crown(x + titleW + TAG_GAP, y + h * 0.5f);
         }
@@ -352,11 +360,17 @@ namespace MusicRows {
     }
 
     float marked(const std::string& text, const std::string& highlight, float x, float y, float h, float room,
-                 float size, uint32_t ink, int family, bool selectable) {
+                 float size, uint32_t ink, int family, bool selectable, bool* truncated) {
+        if (truncated != nullptr) {
+            *truncated = false;
+        }
         if (room <= 4.0f || text.empty()) {
             return 0.0f;
         }
         std::string shown = UiFont::fitEnd(text, family, size, room);
+        if (truncated != nullptr) {
+            *truncated = shown != text;
+        }
         if (selectable) {
             UiSelection::span(shown, x, y, h, family, size);
         }
@@ -769,8 +783,12 @@ namespace MusicRows {
                 tagW > 0.0f && limit - textX >= MIN_TITLE + lockW + vipW + TAG_GAP + tagW ? TAG_GAP + tagW : 0.0f;
         float textLimit = limit - vipW - badgeReserve;
         uint32_t titleInk = locked ? UiTheme::textFaint() : active ? UiTheme::accentText() : UiTheme::textPrimary();
+        bool titleTruncated = false;
         float titleW = marked(item.title, highlight, textX, titleY, 20.0f, textLimit - textX - lockW,
-                              UiWidgets::TEXT_BODY, titleInk, UiFont::MEDIUM);
+                              UiWidgets::TEXT_BODY, titleInk, UiFont::MEDIUM, false, &titleTruncated);
+        if (titleTruncated && titleW > 0.0f && !blocked && NewUi::hit(textX, titleY, titleW, 20.0f)) {
+            Page::tooltip(item.title, textX, titleY, titleW, 20.0f);
+        }
         float tagX = textX + titleW + TAG_GAP;
         if (missing && tagX + lockW - TAG_GAP <= textLimit + 0.5f) {
             tagX += Page::tag(lockLabel, tagX, titleY + 10.0f - Page::ROW_H * 0.5f, UiTheme::surfaceRaised(),
@@ -783,9 +801,7 @@ namespace MusicRows {
                 UiRender::textLine(note, tagX, titleY, 20.0f, UiTheme::textMuted(), UiFont::MEDIUM,
                                    UiWidgets::TEXT_BODY, 0.0f);
                 float noteW = UiFont::width(note, UiFont::MEDIUM, UiWidgets::TEXT_BODY);
-                if (note != item.note && !blocked && NewUi::hit(tagX, titleY, noteW, 20.0f)) {
-                    Page::tooltip(item.note, tagX, titleY, noteW, 20.0f);
-                }
+                truncatedTooltip(item.note, note, tagX, titleY, noteW, 20.0f, blocked);
                 tagX += noteW + TAG_GAP;
             }
         }

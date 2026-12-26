@@ -867,6 +867,9 @@ namespace MiniPlayer {
             std::string title = MusicRows::songTitle(song.name, missing, font, UiWidgets::TEXT_CONTROL, room);
             UiRender::textLine(title, textX, y + 4.0f, 19.0f, locked ? white(0.42f) : white(current ? 0.99f : 0.92f),
                                font, UiWidgets::TEXT_CONTROL);
+            float titleW = UiFont::width(title, font, UiWidgets::TEXT_CONTROL);
+            MusicRows::truncatedTooltip(MusicRows::songTitle(song.name, missing), title, textX, y + 4.0f, titleW, 19.0f,
+                                        !hovered);
             if (!song.artists.empty()) {
                 std::string artist = UiFont::fitEnd(song.artists, UiFont::MEDIUM, UiWidgets::TEXT_CAPTION, room);
                 UiRender::textLine(artist, textX, y + 22.0f, 17.0f, white(0.62f), UiFont::MEDIUM,
