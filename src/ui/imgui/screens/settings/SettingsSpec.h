@@ -19,6 +19,7 @@ namespace SettingsScreen::spec {
         std::string label;
         std::string keywords;
         RowKind kind = RowKind::Custom;
+        float height = 0.0f;
         std::function<bool()> visible;
         std::function<void(float y, bool blocked)> draw;
         SelectDraw drawSelect;
@@ -37,7 +38,7 @@ namespace SettingsScreen::spec {
                           std::function<bool()> visible = {});
         static Row custom(std::string id, std::string label, std::string keywords,
                           std::function<void(float y, bool blocked)> draw, RowKind kind = RowKind::Custom,
-                          std::function<bool()> visible = {});
+                          std::function<bool()> visible = {}, float height = 0.0f);
     };
 
     struct Group {

@@ -1,8 +1,8 @@
 #include "ui/imgui/screens/lyrics/DesktopLyrics.h"
 #include "app/music/Lyrics.h"
+#include "app/player/AudioPulse.h"
 #include "app/player/Player.h"
 #include "app/system/Config.h"
-#include "ui/imgui/panel/NewUi.h"
 #include "ui/imgui/panel/UiFont.h"
 #include "ui/imgui/panel/UiRender.h"
 #include "ui/imgui/screens/shell/SvgIcon.h"
@@ -21,6 +21,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -36,6 +37,7 @@ namespace DesktopLyrics {
         constexpr int DEFAULT_LINES = 5;
         constexpr uint32_t DEFAULT_PLAYED_COLOR = 0xFFFFFFFFu;
         constexpr uint32_t DEFAULT_UNPLAYED_COLOR = 0xFFB3B3B3u;
+        constexpr uint32_t DEFAULT_RHYTHM_COLOR = 0xFFFFFFFFu;
 
         int linesState = -1;
         int alignState = -1;
@@ -43,8 +45,11 @@ namespace DesktopLyrics {
         int yieldState = -1;
         uint32_t playedColorState = 0;
         uint32_t unplayedColorState = 0;
-        bool colorDirty = false;
-        bool colorUnsaved = false;
+        int rhythmState = -1;
+        int rhythmModeState = -1;
+        uint32_t rhythmColorState = 0;
+        bool styleDirty = false;
+        bool styleUnsaved = false;
 
         int readInt(const char* key, int fallback) {
             const nlohmann::json& doc = Config::data();
@@ -56,6 +61,533 @@ namespace DesktopLyrics {
             Config::data()[key] = value;
             Config::save();
         }
+
+        struct RhythmSetting {
+            const char* key;
+            int minimum;
+            int maximum;
+            int fallback;
+            int value = -1;
+
+            int get() {
+                if (value < 0) {
+                    value = std::clamp(readInt(key, fallback), minimum, maximum);
+                }
+                return value;
+            }
+
+            void set(int next) {
+                next = std::clamp(next, minimum, maximum);
+                if (next != get()) {
+                    value = next;
+                    Config::data()[key] = value;
+                    styleDirty = styleUnsaved = true;
+                }
+            }
+        };
+
+        RhythmSetting frequency{"desktopLyricsRhythmHz", MIN_RHYTHM_HZ, MAX_RHYTHM_HZ, DEFAULT_RHYTHM_HZ};
+        RhythmSetting barWidth{"desktopLyricsRhythmBarWidth", MIN_RHYTHM_BAR_WIDTH, MAX_RHYTHM_BAR_WIDTH,
+                               DEFAULT_RHYTHM_BAR_WIDTH};
+        RhythmSetting barGap{"desktopLyricsRhythmBarGap", MIN_RHYTHM_BAR_GAP, MAX_RHYTHM_BAR_GAP,
+                             DEFAULT_RHYTHM_BAR_GAP};
+        RhythmSetting barHeight{"desktopLyricsRhythmHeight", MIN_RHYTHM_HEIGHT, MAX_RHYTHM_HEIGHT,
+                                DEFAULT_RHYTHM_HEIGHT};
+        RhythmSetting barSpan{"desktopLyricsRhythmSpan", MIN_RHYTHM_SPAN, MAX_RHYTHM_SPAN, DEFAULT_RHYTHM_SPAN};
+
+        constexpr int RHYTHM_ZONES = 12;
+        constexpr int RHYTHM_PULSES = 7;
+        constexpr int RHYTHM_FLOOR_BINS = AudioPulse::SPECTRUM;
+        constexpr float ZONE_ANCHORS[RHYTHM_ZONES] = {0.06f, 0.83f, 0.32f, 0.64f, 0.19f, 0.94f,
+                                                      0.48f, 0.74f, 0.13f, 0.56f, 0.39f, 0.89f};
+
+        struct RhythmPulse {
+            float center = 0.5f;
+            float sigmaBars = 1.8f;
+            float height = 0.0f;
+            float target = 0.0f;
+            float hold = 0.0f;
+            float decay = 5.0f;
+            int zone = -1;
+            bool rising = false;
+        };
+
+        struct RhythmEngine {
+            std::array<RhythmPulse, RHYTHM_PULSES> pulses{};
+            std::array<float, RHYTHM_ZONES> zoneAvg{};
+            std::array<float, RHYTHM_ZONES> zonePrev{};
+            std::array<float, RHYTHM_ZONES> zoneCool{};
+            std::array<float, RHYTHM_FLOOR_BINS> floorSmooth{};
+            float gain = 0.0f;
+            float clock = 0.0f;
+            float spawnCool = 0.0f;
+            float demoCool = 0.0f;
+            uint32_t beats = 0;
+            uint32_t rng = 0x9E3779B9u;
+            std::uint64_t seeks = 0;
+            bool initialized = false;
+            bool demoSeeded = false;
+
+            void reset() {
+                pulses = {};
+                zoneAvg.fill(0.0f);
+                zonePrev.fill(0.0f);
+                zoneCool.fill(0.0f);
+                floorSmooth.fill(0.0f);
+                gain = 0.0f;
+                spawnCool = 0.0f;
+                demoCool = 0.0f;
+                beats = 0;
+                initialized = false;
+                demoSeeded = false;
+            }
+
+            float nextUnit() {
+                rng ^= rng << 13;
+                rng ^= rng >> 17;
+                rng ^= rng << 5;
+                return (float) (rng & 0x00FFFFFFu) / 16777215.0f;
+            }
+
+            static float smooth01(float t) {
+                t = std::clamp(t, 0.0f, 1.0f);
+                return t * t * (3.0f - 2.0f * t);
+            }
+
+            static float approachVal(float value, float goal, float speed, float dt) {
+                float next = goal + (value - goal) * std::exp(-speed * dt);
+                return std::fabs(next - goal) < 0.002f ? goal : next;
+            }
+
+            float zoneWeight(int z, RhythmMode mode) const {
+                switch (mode) {
+                    case RhythmMode::Beat:
+                        return z <= 3 ? 1.32f : z <= 5 ? 0.72f : 0.20f;
+                    case RhythmMode::Voice:
+                        return z <= 2 ? 0.18f : z <= 8 ? 1.28f : z <= 10 ? 0.62f : 0.22f;
+                    default:
+                        return z <= 2 ? 1.15f : z <= 5 ? 0.96f : z <= 8 ? 1.12f : 0.92f;
+                }
+            }
+
+            int activeSpireCount() const {
+                int count = 0;
+                for (const RhythmPulse& p : pulses) {
+                    if (std::max(p.height, p.rising ? p.target : 0.0f) > 0.16f) {
+                        count++;
+                    }
+                }
+                return count;
+            }
+
+            static int maxActiveFor(int barCount, bool beat) {
+                if (barCount >= 80) {
+                    return beat ? 5 : 4;
+                }
+                if (barCount >= 40) {
+                    return beat ? 4 : 3;
+                }
+                if (barCount >= 20) {
+                    return 2;
+                }
+                if (barCount >= 12) {
+                    return beat ? 2 : 1;
+                }
+                return 1;
+            }
+
+            static float minSepFor(int barCount) {
+                if (barCount >= 60) {
+                    return 0.115f;
+                }
+                if (barCount >= 20) {
+                    return 0.25f;
+                }
+                return 0.42f;
+            }
+
+            static float maxSigmaFor(int barCount) {
+                if (barCount >= 56) {
+                    return 2.35f;
+                }
+                if (barCount >= 28) {
+                    return 1.35f;
+                }
+                if (barCount >= 16) {
+                    return 0.92f;
+                }
+                if (barCount >= 10) {
+                    return 0.68f;
+                }
+                if (barCount >= 7) {
+                    return 0.56f;
+                }
+                return 0.44f;
+            }
+
+            bool isCrowded(float center, int skipIndex, float minSep) const {
+                for (int i = 0; i < RHYTHM_PULSES; i++) {
+                    if (i == skipIndex) {
+                        continue;
+                    }
+                    const RhythmPulse& p = pulses[(size_t) i];
+                    if (std::max(p.height, p.rising ? p.target : 0.0f) > 0.14f &&
+                        std::fabs(p.center - center) < minSep) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            float pickCenter(int zone, int skipIndex, float minSep) {
+                float base = ZONE_ANCHORS[zone % RHYTHM_ZONES];
+                float candidate = std::clamp(base + (nextUnit() - 0.5f) * 0.065f, 0.03f, 0.97f);
+                if (!isCrowded(candidate, skipIndex, minSep)) {
+                    return candidate;
+                }
+                for (int attempt = 0; attempt < 6; attempt++) {
+                    float alt = ZONE_ANCHORS[(zone + attempt * 5 + 1) % RHYTHM_ZONES];
+                    alt = std::clamp(alt + (nextUnit() - 0.5f) * 0.07f, 0.03f, 0.97f);
+                    if (!isCrowded(alt, skipIndex, minSep)) {
+                        return alt;
+                    }
+                }
+                return candidate;
+            }
+
+            void pruneExcess(int limit) {
+                while (activeSpireCount() > limit) {
+                    int weakestIdx = -1;
+                    float weakest = 10.0f;
+                    for (int i = 0; i < RHYTHM_PULSES; i++) {
+                        const RhythmPulse& p = pulses[(size_t) i];
+                        float cur = std::max(p.height, p.rising ? p.target : 0.0f);
+                        if (cur <= 0.16f) {
+                            continue;
+                        }
+                        if (cur < weakest) {
+                            weakest = cur;
+                            weakestIdx = i;
+                        }
+                    }
+                    if (weakestIdx < 0) {
+                        break;
+                    }
+                    pulses[(size_t) weakestIdx] = {};
+                }
+            }
+
+            void launch(int zone, float targetAmp, float sigmaBars, float holdTime, float decayRate, int maxActive,
+                        float minSep) {
+                targetAmp = std::clamp(targetAmp, 0.15f, 1.0f);
+                for (int i = 0; i < RHYTHM_PULSES; i++) {
+                    RhythmPulse& p = pulses[(size_t) i];
+                    if (p.zone == zone && p.height > 0.12f && p.rising) {
+                        p.target = std::max(p.target, targetAmp);
+                        p.sigmaBars = std::lerp(p.sigmaBars, sigmaBars, 0.4f);
+                        p.hold = std::max(p.hold, holdTime);
+                        return;
+                    }
+                }
+                int active = activeSpireCount();
+                int slot = -1;
+                if (active >= maxActive) {
+                    float weakest = 10.0f;
+                    for (int i = 0; i < RHYTHM_PULSES; i++) {
+                        const RhythmPulse& p = pulses[(size_t) i];
+                        float cur = std::max(p.height, p.rising ? p.target : 0.0f);
+                        if (cur <= 0.16f) {
+                            continue;
+                        }
+                        float score = p.rising ? cur + 0.35f : cur;
+                        if (score < weakest) {
+                            weakest = score;
+                            slot = i;
+                        }
+                    }
+                    if (slot < 0 || targetAmp <= pulses[(size_t) slot].height * 1.22f) {
+                        return;
+                    }
+                } else {
+                    float weakest = 10.0f;
+                    for (int i = 0; i < RHYTHM_PULSES; i++) {
+                        const RhythmPulse& p = pulses[(size_t) i];
+                        float score = p.rising ? p.target + 0.5f : p.height;
+                        if (score <= 0.004f) {
+                            slot = i;
+                            break;
+                        }
+                        if (score < weakest) {
+                            weakest = score;
+                            slot = i;
+                        }
+                    }
+                }
+                if (slot < 0) {
+                    return;
+                }
+                RhythmPulse& out = pulses[(size_t) slot];
+                out.center = pickCenter(zone, slot, minSep);
+                out.sigmaBars = sigmaBars;
+                out.height = std::min(out.height, targetAmp * 0.25f);
+                out.target = targetAmp;
+                out.hold = holdTime;
+                out.decay = decayRate;
+                out.zone = zone;
+                out.rising = true;
+            }
+
+            void stepPulses(float dt, float speed) {
+                float attackRate = 34.0f * (0.65f + 0.35f * speed);
+                float decayScale = 0.55f + 0.55f * speed;
+                for (RhythmPulse& p : pulses) {
+                    if (p.rising) {
+                        p.height = approachVal(p.height, p.target, attackRate, dt);
+                        if (p.height >= p.target - 0.015f) {
+                            p.height = p.target;
+                            p.rising = false;
+                        }
+                    } else if (p.hold > 0.0f) {
+                        p.hold = std::max(0.0f, p.hold - dt);
+                    } else if (p.height > 0.001f) {
+                        p.height *= std::exp(-p.decay * decayScale * dt);
+                        if (p.height < 0.002f) {
+                            p.height = 0.0f;
+                            p.target = 0.0f;
+                            p.zone = -1;
+                        }
+                    }
+                }
+            }
+
+            void updateAudio(const AudioPulse::Frame& pulse, bool live, RhythmMode mode, int hz, float dt,
+                             int barCount = 148) {
+                dt = std::clamp(dt, 0.0f, 0.1f);
+                clock += dt;
+                int beatCap = maxActiveFor(barCount, true);
+                int normalCap = maxActiveFor(barCount, false);
+                float minSep = minSepFor(barCount);
+                pruneExcess(beatCap);
+                float speed = (float) std::clamp(hz, MIN_RHYTHM_HZ, MAX_RHYTHM_HZ) / 24.0f;
+                float coolScale = 1.0f / std::clamp(speed, 0.4f, 1.85f);
+                gain = approachVal(gain, live ? 1.0f : 0.0f, live ? 22.0f : 10.0f, dt);
+                if (!live) {
+                    for (RhythmPulse& p : pulses) {
+                        p.rising = false;
+                        p.hold = 0.0f;
+                        p.height *= std::exp(-12.0f * dt);
+                        if (p.height < 0.002f) {
+                            p.height = 0.0f;
+                            p.target = 0.0f;
+                            p.zone = -1;
+                        }
+                    }
+                    for (float& f : floorSmooth) {
+                        f *= std::exp(-12.0f * dt);
+                    }
+                    if (gain <= 0.001f) {
+                        reset();
+                    }
+                    return;
+                }
+
+                float specSum = 0.0f;
+                for (int i = 0; i < RHYTHM_FLOOR_BINS; i++) {
+                    specSum += pulse.spectrum[i];
+                }
+                float loudScale = pulse.loudness > 0.0f ? std::sqrt(std::clamp(pulse.loudness * 9.0f, 0.0f, 1.0f))
+                                                        : std::sqrt(std::clamp(pulse.level, 0.0f, 1.0f));
+
+                std::array<float, RHYTHM_FLOOR_BINS> bins{};
+                if (specSum > 1e-4f) {
+                    for (int i = 0; i < RHYTHM_FLOOR_BINS; i++) {
+                        bins[(size_t) i] = std::clamp(pulse.spectrum[i] * loudScale, 0.0f, 1.0f);
+                    }
+                } else {
+                    for (int i = 0; i < RHYTHM_FLOOR_BINS; i++) {
+                        float pos = (float) i / (float) (RHYTHM_FLOOR_BINS - 1) * (float) (AudioPulse::BANDS - 1);
+                        int b0 = std::clamp((int) pos, 0, AudioPulse::BANDS - 1);
+                        int b1 = std::min(b0 + 1, AudioPulse::BANDS - 1);
+                        float v = std::lerp(pulse.bands[b0], pulse.bands[b1], pos - (float) b0);
+                        bins[(size_t) i] = std::clamp(v * loudScale, 0.0f, 1.0f);
+                    }
+                }
+
+                float floorAlpha = 1.0f - std::exp(-10.0f * dt);
+                for (int i = 0; i < RHYTHM_FLOOR_BINS; i++) {
+                    floorSmooth[(size_t) i] += (bins[(size_t) i] - floorSmooth[(size_t) i]) * floorAlpha;
+                }
+
+                std::array<float, RHYTHM_ZONES> energy{};
+                float avgAlpha = 1.0f - std::exp(-2.6f * dt);
+                int bestZone = -1;
+                float bestProminence = 0.0f;
+                int loudestZone = -1;
+                float loudestEnergy = 0.0f;
+                for (int z = 0; z < RHYTHM_ZONES; z++) {
+                    zoneCool[(size_t) z] = std::max(0.0f, zoneCool[(size_t) z] - dt);
+                    float raw = 0.5f * (bins[(size_t) (z * 2)] + bins[(size_t) (z * 2 + 1)]);
+                    float weighted = std::min(1.0f, raw * zoneWeight(z, mode));
+                    energy[(size_t) z] = weighted;
+                    float rise = std::max(0.0f, weighted - zonePrev[(size_t) z]);
+                    float overAvg = std::max(0.0f, weighted - zoneAvg[(size_t) z] * 0.86f);
+                    float prominence = overAvg * 1.4f + rise * 1.75f;
+                    zoneAvg[(size_t) z] += (weighted - zoneAvg[(size_t) z]) * avgAlpha;
+                    zonePrev[(size_t) z] = weighted;
+                    if (zoneCool[(size_t) z] <= 0.0f && prominence > bestProminence) {
+                        bestProminence = prominence;
+                        bestZone = z;
+                    }
+                    if (zoneCool[(size_t) z] <= 0.0f && weighted > loudestEnergy) {
+                        loudestEnergy = weighted;
+                        loudestZone = z;
+                    }
+                }
+
+                bool beatHit = initialized && pulse.beats != beats;
+                beats = pulse.beats;
+                initialized = true;
+                spawnCool = std::max(0.0f, spawnCool - dt);
+
+                if (beatHit && loudScale > 0.12f) {
+                    int targetZone = bestZone >= 0 ? bestZone : (loudestZone >= 0 ? loudestZone : (int) (beats % 4));
+                    float heroAmp = mode == RhythmMode::Voice
+                            ? std::clamp(0.45f + 0.42f * pulse.strength, 0.45f, 0.88f)
+                            : std::clamp(0.68f + 0.32f * pulse.strength, 0.72f, 1.0f);
+                    float sigma = 1.9f + 0.45f * nextUnit();
+                    launch(targetZone, heroAmp, sigma, 0.035f, 4.1f + 0.9f * nextUnit(), beatCap, minSep);
+                    zoneCool[(size_t) targetZone] = (0.16f + 0.08f * nextUnit()) * coolScale;
+                    spawnCool = 0.05f * coolScale;
+                }
+
+                float threshold = mode == RhythmMode::Beat ? 0.19f : mode == RhythmMode::Voice ? 0.13f : 0.14f;
+                if (spawnCool <= 0.0f && bestZone >= 0 && bestProminence >= threshold) {
+                    float amp = std::clamp(0.22f + bestProminence * 1.15f + energy[(size_t) bestZone] * 0.28f, 0.20f,
+                                           0.96f);
+                    amp = std::pow(amp, 1.1f);
+                    float sigma = bestZone <= 3 ? (1.85f + 0.45f * nextUnit()) : (1.35f + 0.55f * nextUnit());
+                    float decay = bestZone <= 3 ? (4.2f + 1.0f * nextUnit()) : (5.4f + 1.5f * nextUnit());
+                    launch(bestZone, amp, sigma, 0.025f, decay, normalCap, minSep);
+                    zoneCool[(size_t) bestZone] = (0.14f + 0.09f * nextUnit()) * coolScale;
+                    spawnCool = 0.055f * coolScale;
+                } else if (spawnCool <= 0.0f && activeSpireCount() == 0 && loudestZone >= 0 && loudestEnergy > 0.25f) {
+                    float amp = std::clamp(0.28f + loudestEnergy * 0.52f, 0.28f, 0.82f);
+                    launch(loudestZone, amp, 1.75f, 0.03f, 4.6f, std::min(3, normalCap), minSep);
+                    zoneCool[(size_t) loudestZone] = 0.20f * coolScale;
+                    spawnCool = 0.11f * coolScale;
+                }
+
+                stepPulses(dt, speed);
+            }
+
+            void updateDemo(RhythmMode mode, int hz, float dt, int barCount = 148) {
+                dt = std::clamp(dt, 0.0f, 0.1f);
+                clock += dt;
+                int normalCap = maxActiveFor(barCount, false);
+                float minSep = minSepFor(barCount);
+                pruneExcess(normalCap);
+                float speed = (float) std::clamp(hz, MIN_RHYTHM_HZ, MAX_RHYTHM_HZ) / 24.0f;
+                gain = approachVal(gain, 1.0f, 14.0f, dt);
+                for (int i = 0; i < RHYTHM_FLOOR_BINS; i++) {
+                    float u = (float) i / (float) (RHYTHM_FLOOR_BINS - 1);
+                    floorSmooth[(size_t) i] = 0.32f + 0.22f * std::sin(u * 14.0f + clock * 1.6f * speed);
+                }
+                if (!demoSeeded) {
+                    demoSeeded = true;
+                    pulses = {};
+                    if (normalCap >= 4) {
+                        pulses[0] = {0.06f, 1.6f, 0.62f, 0.62f, 0.06f, 3.6f, 0, false};
+                        pulses[1] = {0.32f, 1.9f, 0.44f, 0.44f, 0.04f, 4.2f, 2, false};
+                        pulses[2] = {0.50f, 1.6f, 0.24f, 0.24f, 0.03f, 4.8f, 6, false};
+                        pulses[3] = {0.82f, 2.0f, 0.92f, 0.92f, 0.08f, 3.3f, 1, false};
+                    } else if (normalCap >= 3) {
+                        pulses[0] = {0.12f, 1.6f, 0.58f, 0.58f, 0.06f, 3.6f, 0, false};
+                        pulses[1] = {0.48f, 1.7f, 0.42f, 0.42f, 0.04f, 4.2f, 2, false};
+                        pulses[2] = {0.84f, 1.9f, 0.90f, 0.90f, 0.08f, 3.3f, 1, false};
+                    } else if (normalCap >= 2) {
+                        pulses[0] = {0.22f, 1.5f, 0.56f, 0.56f, 0.05f, 3.8f, 2, false};
+                        pulses[1] = {0.78f, 1.6f, 0.88f, 0.88f, 0.08f, 3.4f, 1, false};
+                    } else {
+                        pulses[0] = {0.72f, 1.2f, 0.86f, 0.86f, 0.08f, 3.4f, 1, false};
+                    }
+                    demoCool = 0.28f;
+                }
+                demoCool -= dt * (0.75f + 0.55f * speed);
+                if (demoCool <= 0.0f) {
+                    int zone = (int) (nextUnit() * (float) RHYTHM_ZONES) % RHYTHM_ZONES;
+                    float maxCur = 0.0f;
+                    for (const RhythmPulse& p : pulses) {
+                        maxCur = std::max(maxCur, std::max(p.height, p.rising ? p.target : 0.0f));
+                    }
+                    float roll = nextUnit();
+                    float amp = (maxCur < 0.68f || roll > 0.58f) ? (0.80f + 0.18f * nextUnit())
+                            : roll > 0.22f                       ? (0.40f + 0.26f * nextUnit())
+                                                                 : (0.22f + 0.16f * nextUnit());
+                    if (mode == RhythmMode::Beat && roll > 0.45f) {
+                        amp = std::min(1.0f, amp * 1.08f);
+                    }
+                    float sigma = amp > 0.72f ? (1.75f + 0.45f * nextUnit()) : (1.35f + 0.50f * nextUnit());
+                    float decay = amp > 0.72f ? (3.0f + 1.0f * nextUnit()) : (3.8f + 1.6f * nextUnit());
+                    launch(zone, amp, sigma, 0.045f, decay, normalCap, minSep);
+                    demoCool = 0.19f + 0.17f * nextUnit();
+                }
+                stepPulses(dt, speed);
+            }
+
+            float sampleBar(int index, int count, bool softEdges) const {
+                if (count <= 0 || gain <= 0.001f) {
+                    return 0.0f;
+                }
+                float u = count > 1 ? (float) index / (float) (count - 1) : 0.5f;
+                float binPos = u * (float) (RHYTHM_FLOOR_BINS - 1);
+                int b0 = std::clamp((int) binPos, 0, RHYTHM_FLOOR_BINS - 1);
+                int b1 = std::min(b0 + 1, RHYTHM_FLOOR_BINS - 1);
+                float spec = std::lerp(floorSmooth[(size_t) b0], floorSmooth[(size_t) b1], binPos - (float) b0);
+                float waveA = 0.5f + 0.5f * std::sin(u * 31.0f + clock * 2.2f);
+                float waveB = 0.5f + 0.5f * std::cos(u * 53.0f - clock * 1.5f);
+                float ripple = waveA * (0.45f + 0.55f * waveB);
+                float floorVal = (0.008f + 0.022f * spec + 0.044f * spec * ripple) * gain;
+
+                // Enforce adaptive spire count & radius even immediately after bar count shrinks
+                int cap = maxActiveFor(count, true);
+                float sigmaCap = maxSigmaFor(count);
+                std::array<int, RHYTHM_PULSES> order{};
+                int nActive = 0;
+                for (int i = 0; i < RHYTHM_PULSES; i++) {
+                    if (pulses[(size_t) i].height > 0.002f) {
+                        order[(size_t) nActive++] = i;
+                    }
+                }
+                if (nActive > cap) {
+                    std::nth_element(order.begin(), order.begin() + cap, order.begin() + nActive,
+                                     [&](int a, int b) { return pulses[(size_t) a].height > pulses[(size_t) b].height; });
+                    nActive = cap;
+                }
+
+                float spire = 0.0f;
+                float spanBars = (float) std::max(1, count - 1);
+                for (int k = 0; k < nActive; k++) {
+                    const RhythmPulse& p = pulses[(size_t) order[(size_t) k]];
+                    float effSigma = std::max(0.35f, std::min(p.sigmaBars, sigmaCap));
+                    float barDist = (u - p.center) * spanBars;
+                    float norm = barDist / effSigma;
+                    if (std::fabs(norm) > 3.6f) {
+                        continue;
+                    }
+                    float g = std::exp(-0.5f * norm * norm);
+                    spire = std::max(spire, p.height * std::pow(g, 1.25f));
+                }
+                float value = std::clamp(std::max(floorVal, spire), 0.0f, 1.0f);
+                if (softEdges) {
+                    float edgeDist = std::min(u, 1.0f - u);
+                    float edgeMask = smooth01(edgeDist / 0.07f);
+                    value *= 0.25f + 0.75f * edgeMask;
+                }
+                return value;
+            }
+        };
+
+        RhythmEngine previewRhythm;
 
         uint32_t readColor(const char* key, uint32_t fallback) {
             const nlohmann::json& doc = Config::data();
@@ -76,12 +608,12 @@ namespace DesktopLyrics {
             } else {
                 Config::data()[key] = ColorMath::format(opaque);
             }
-            colorUnsaved = true;
+            styleUnsaved = true;
         }
 
-        void saveColors() {
-            if (colorUnsaved) {
-                colorUnsaved = false;
+        void saveStyle() {
+            if (styleUnsaved) {
+                styleUnsaved = false;
                 Config::save();
             }
         }
@@ -160,7 +692,7 @@ namespace DesktopLyrics {
             return;
         }
         playedColorState = next;
-        colorDirty = true;
+        styleDirty = true;
         writeColor("desktopLyricsPlayedColor", next, DEFAULT_PLAYED_COLOR);
     }
 
@@ -181,12 +713,140 @@ namespace DesktopLyrics {
             return;
         }
         unplayedColorState = next;
-        colorDirty = true;
+        styleDirty = true;
         writeColor("desktopLyricsUnplayedColor", next, DEFAULT_UNPLAYED_COLOR);
     }
 
     uint32_t defaultUnplayedColor() {
         return DEFAULT_UNPLAYED_COLOR;
+    }
+
+    bool rhythmEnabled() {
+        if (rhythmState < 0) {
+            const auto& doc = Config::data();
+            auto it = doc.find("desktopLyricsRhythm");
+            rhythmState = it != doc.end() && it->is_boolean() && it->get<bool>() ? 1 : 0;
+        }
+        return rhythmState == 1;
+    }
+
+    void setRhythmEnabled(bool on) {
+        rhythmState = on ? 1 : 0;
+        styleDirty = true;
+        Config::data()["desktopLyricsRhythm"] = on;
+        Config::save();
+    }
+
+    RhythmMode rhythmMode() {
+        if (rhythmModeState < 0) {
+            int mode = readInt("desktopLyricsRhythmMode", 0);
+            rhythmModeState = mode >= 0 && mode <= (int) RhythmMode::Voice ? mode : 0;
+        }
+        return (RhythmMode) rhythmModeState;
+    }
+
+    void setRhythmMode(RhythmMode mode) {
+        rhythmModeState = (int) mode;
+        writeValue("desktopLyricsRhythmMode", rhythmModeState);
+    }
+
+    int rhythmFrequency() {
+        return frequency.get();
+    }
+
+    void setRhythmFrequency(int hz) {
+        frequency.set(hz);
+    }
+
+    int rhythmBarWidth() {
+        return barWidth.get();
+    }
+
+    void setRhythmBarWidth(int px) {
+        barWidth.set(px);
+    }
+
+    int rhythmBarGap() {
+        return barGap.get();
+    }
+
+    void setRhythmBarGap(int px) {
+        barGap.set(px);
+    }
+
+    int rhythmHeight() {
+        return barHeight.get();
+    }
+
+    void setRhythmHeight(int px) {
+        barHeight.set(px);
+    }
+
+    int rhythmSpan() {
+        return barSpan.get();
+    }
+
+    void setRhythmSpan(int percent) {
+        barSpan.set(percent);
+    }
+
+    bool rhythmStyleDefault() {
+        return rhythmBarWidth() == DEFAULT_RHYTHM_BAR_WIDTH && rhythmBarGap() == DEFAULT_RHYTHM_BAR_GAP &&
+                rhythmHeight() == DEFAULT_RHYTHM_HEIGHT && rhythmSpan() == DEFAULT_RHYTHM_SPAN;
+    }
+
+    void resetRhythmStyle() {
+        barWidth.set(DEFAULT_RHYTHM_BAR_WIDTH);
+        barGap.set(DEFAULT_RHYTHM_BAR_GAP);
+        barHeight.set(DEFAULT_RHYTHM_HEIGHT);
+        barSpan.set(DEFAULT_RHYTHM_SPAN);
+        saveStyle();
+    }
+
+    void sampleRhythmPreview(std::vector<float>& out, int count, float dt) {
+        if (count <= 0) {
+            out.clear();
+            return;
+        }
+        AudioPulse::Frame pulse = AudioPulse::read();
+        bool live = Player::current() != nullptr && Player::state() == Player::State::Playing && !Player::waiting() &&
+                pulse.level > 0.0f;
+        if (live) {
+            if (previewRhythm.demoSeeded || previewRhythm.seeks != Player::seeks()) {
+                previewRhythm.reset();
+                previewRhythm.seeks = Player::seeks();
+            }
+            previewRhythm.updateAudio(pulse, true, rhythmMode(), rhythmFrequency(), dt, count);
+        } else {
+            if (!previewRhythm.demoSeeded) {
+                previewRhythm.reset();
+            }
+            previewRhythm.updateDemo(rhythmMode(), rhythmFrequency(), dt, count);
+        }
+        out.resize((size_t) count);
+        for (int i = 0; i < count; i++) {
+            out[(size_t) i] = previewRhythm.sampleBar(i, count, false);
+        }
+    }
+
+    uint32_t rhythmColor() {
+        if (rhythmColorState == 0) {
+            rhythmColorState = readColor("desktopLyricsRhythmColor", DEFAULT_RHYTHM_COLOR);
+        }
+        return rhythmColorState;
+    }
+
+    void setRhythmColor(uint32_t argb) {
+        uint32_t next = 0xFF000000u | argb;
+        if (next != rhythmColor()) {
+            rhythmColorState = next;
+            styleDirty = true;
+            writeColor("desktopLyricsRhythmColor", next, DEFAULT_RHYTHM_COLOR);
+        }
+    }
+
+    uint32_t defaultRhythmColor() {
+        return DEFAULT_RHYTHM_COLOR;
     }
 
 #if defined(_WIN32)
@@ -249,7 +909,7 @@ namespace DesktopLyrics {
         constexpr float LOCK_DAMPING = 17.0f;
         constexpr float ICON_SHADOW = 2.4f;
 
-        enum Action { PREVIOUS, TOGGLE, NEXT, SMALLER, LARGER, ROWS, ALIGN, LOCK, CLOSE, ACTION_COUNT };
+        enum Action { PREVIOUS, TOGGLE, NEXT, SMALLER, LARGER, ROWS, ALIGN, RHYTHM, LOCK, CLOSE, ACTION_COUNT };
 
         struct Token {
             std::string text;
@@ -370,6 +1030,7 @@ namespace DesktopLyrics {
         bool rubyLines = false;
         float stackedHeight = 0.0f;
         float clock = 0.0f;
+        RhythmEngine rhythm;
 
         uint32_t whiteAlpha(float alpha) {
             int a = (int) std::lround(std::clamp(alpha, 0.0f, 1.0f) * 255.0f);
@@ -1053,9 +1714,32 @@ namespace DesktopLyrics {
             return std::round(value * activeScale) / activeScale;
         }
 
+        int currentDockBarCount();
+
+        void updateRhythm(float dt) {
+            if (!rhythmEnabled() || shown <= 0.0f || !Player::current()) {
+                rhythm.reset();
+                return;
+            }
+            AudioPulse::Frame pulse = AudioPulse::read();
+            if (rhythm.seeks != Player::seeks() || dt > 0.5f) {
+                rhythm.reset();
+                rhythm.seeks = Player::seeks();
+                dt = 0.0f;
+            }
+            bool live = Player::state() == Player::State::Playing && !Player::waiting() && pulse.level > 0.0f;
+            rhythm.updateAudio(pulse, live, rhythmMode(), rhythmFrequency(), dt, currentDockBarCount());
+            if (rhythm.gain > 0.001f || rhythm.activeSpireCount() > 0) {
+                settled = false;
+            }
+        }
+
         void update(double ms, float dt) {
             Key key = keyNow();
             if (!(key == built)) {
+                if (key.song != built.song || key.title != built.title) {
+                    rhythm.reset();
+                }
                 if (key.ready) {
                     rebuild(key);
                     vacant = items.empty();
@@ -1497,7 +2181,7 @@ namespace DesktopLyrics {
             buttons.clear();
             float cy = PAD + CONTROL_H * 0.5f;
             const int groups[4][3] = {
-                    {PREVIOUS, TOGGLE, NEXT}, {SMALLER, LARGER, -1}, {ROWS, ALIGN, -1}, {LOCK, CLOSE, -1}};
+                    {PREVIOUS, TOGGLE, NEXT}, {SMALLER, LARGER, -1}, {ROWS, ALIGN, RHYTHM}, {LOCK, CLOSE, -1}};
             constexpr int GROUPS = 4;
             int count = 0;
             for (const auto& group : groups) {
@@ -1586,6 +2270,18 @@ namespace DesktopLyrics {
             playState = approach(playState, Player::state() == Player::State::Playing ? 0.0f : 1.0f, 14.0f, dt);
         }
 
+        void drawRhythmIcon(float cx, float cy, uint32_t color) {
+            constexpr float heights[] = {5.0f, 10.0f, 15.0f, 8.0f, 4.0f};
+            if (rhythmEnabled() && !silhouette) {
+                UiRender::circle(cx, cy, 12.0f, whiteAlpha(0.18f));
+            }
+            for (int i = 0; i < 5; i++) {
+                float x = cx + (float) (i - 2) * 3.4f;
+                float h = heights[i];
+                UiRender::roundRect(x - 0.85f, cy - h * 0.5f, 1.7f, h, 0.85f, color);
+            }
+        }
+
         void drawButtons(int pressed) {
             int over = pointerIn ? actionAt(pointerX, pointerY) : -1;
             for (const Button& button : buttons) {
@@ -1603,6 +2299,8 @@ namespace DesktopLyrics {
                 UiRender::alphaMul = saved * visible;
                 if (button.action == TOGGLE) {
                     SvgIcon::morph(playState, button.cx, button.cy, PLAY_ICON, color);
+                } else if (button.action == RHYTHM) {
+                    drawRhythmIcon(button.cx, button.cy, color);
                 } else if (button.action == LOCK) {
                     SvgIcon::lock(lockOpen, button.cx, button.cy, ICON, color);
                 } else {
@@ -1619,6 +2317,7 @@ namespace DesktopLyrics {
                 case NEXT: Player::next(); break;
                 case SMALLER: setSizeIndex(sizeIndex() - 1); break;
                 case LARGER: setSizeIndex(sizeIndex() + 1); break;
+                case RHYTHM: setRhythmEnabled(!rhythmEnabled()); break;
                 case LOCK: setLocked(!locked()); break;
                 case CLOSE: setEnabled(false); break;
                 case ROWS: {
@@ -1775,20 +2474,174 @@ namespace DesktopLyrics {
         POINT pressPoint = {0, 0};
         POINT pressWindow = {0, 0};
         bool covered = false;
+        HMONITOR fullscreen = nullptr;
         double lastCover = -1.0;
         HWND lastFront = nullptr;
         std::chrono::steady_clock::time_point lastFrameTime = std::chrono::steady_clock::now();
         bool timed = false;
 
-        RECT workAreaAt(POINT point) {
+        enum class Edge { Bottom, Top, Left, Right };
+
+        struct RhythmDock {
+            HWND overlay = nullptr;
+            HMONITOR monitor = nullptr;
+            HBITMAP bitmap = nullptr;
+            void* pixels = nullptr;
+            int width = 0;
+            int height = 0;
+            RECT bounds{};
+            Edge edge = Edge::Bottom;
+        };
+
+        RhythmDock dock;
+        void closeDock();
+
+        struct RhythmBars {
+            int count;
+            float start;
+            float pitch;
+            float thickness;
+            int glowPad;
+            int depth;
+        };
+
+        RhythmBars layoutBars(int length) {
+            float barW = std::max(1.5f, (float) rhythmBarWidth() * activeScale);
+            float barG = std::max(1.5f, (float) rhythmBarGap() * activeScale);
+            float targetPitch = barW + barG;
+            int glowPad = std::max(4, (int) std::lround(10.0f * activeScale));
+            float usable = std::max(barW, (float) length - barW);
+            int count = std::max(5, (int) std::lround(usable / targetPitch) + 1);
+            float pitch = count > 1 ? usable / (float) (count - 1) : usable;
+            float thickness = std::min(barW, std::max(1.5f, pitch * 0.72f));
+            float start = ((float) length - pitch * (float) (count - 1)) * 0.5f;
+            float peakHeight = std::max(16.0f * activeScale, (float) rhythmHeight() * activeScale);
+            int depth = (int) std::ceil(peakHeight) + glowPad + (int) std::ceil(2.0f * activeScale);
+            return {count, start, pitch, thickness, glowPad, depth};
+        }
+
+        int currentDockBarCount() {
+            bool vertical = dock.edge == Edge::Left || dock.edge == Edge::Right;
+            int length = vertical ? (dock.bounds.bottom - dock.bounds.top) : (dock.bounds.right - dock.bounds.left);
+            if (length <= 0) {
+                length = (int) std::lround((float) GetSystemMetrics(SM_CXSCREEN) * (float) rhythmSpan() / 100.0f);
+            }
+            return layoutBars(std::max(1, length)).count;
+        }
+
+        struct Taskbar {
+            HMONITOR monitor = nullptr;
+            HWND window = nullptr;
+        };
+
+        Taskbar taskbarFor(HMONITOR monitor) {
+            static HMONITOR lastMonitor = nullptr;
+            static Taskbar bar;
+            static ULONGLONG refresh = 0;
+            ULONGLONG now = GetTickCount64();
+            if (lastMonitor == monitor && now < refresh) {
+                return bar;
+            }
+            lastMonitor = monitor;
+            refresh = now + 1000;
+            bar = {MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), FindWindowW(L"Shell_TrayWnd", nullptr)};
+            if (monitor != bar.monitor) {
+                HWND other = nullptr;
+                while ((other = FindWindowExW(nullptr, other, L"Shell_SecondaryTrayWnd", nullptr)) != nullptr) {
+                    if (MonitorFromWindow(other, MONITOR_DEFAULTTONEAREST) == monitor) {
+                        bar = {monitor, other};
+                        break;
+                    }
+                }
+            }
+            return bar;
+        }
+
+        void placeDock(const MONITORINFO& info, RECT bar) {
+            const RECT& work = info.rcWork;
+            const RECT& screen = info.rcMonitor;
+            if (IsRectEmpty(&bar)) {
+                if (work.bottom < screen.bottom || EqualRect(&work, &screen)) {
+                    bar = {screen.left, work.bottom, screen.right, screen.bottom};
+                } else if (work.top > screen.top) {
+                    bar = {screen.left, screen.top, screen.right, work.top};
+                } else if (work.left > screen.left) {
+                    bar = {screen.left, screen.top, work.left, screen.bottom};
+                } else {
+                    bar = {work.right, screen.top, screen.right, screen.bottom};
+                }
+            }
+            LONG w = bar.right - bar.left;
+            LONG h = bar.bottom - bar.top;
+            RECT& r = dock.bounds;
+            bool horizontal = w >= h;
+            int room = horizontal ? std::min(work.bottom - work.top, screen.bottom - screen.top - h)
+                                  : std::min(work.right - work.left, screen.right - screen.left - w);
+            if (horizontal) {
+                LONG fullLeft = std::max(screen.left, bar.left);
+                LONG fullRight = std::min(screen.right, bar.right);
+                LONG fullLen = std::max<LONG>(0, fullRight - fullLeft);
+                LONG minLen = std::min<LONG>(fullLen, (LONG) std::lround(80.0f * activeScale));
+                LONG spanLen = std::max(minLen, (LONG) std::lround((float) fullLen * (float) rhythmSpan() / 100.0f));
+                r.left = fullLeft + (fullLen - spanLen) / 2;
+                r.right = r.left + spanLen;
+                int depth = std::min(layoutBars(r.right - r.left).depth, std::max(0, room));
+                if (bar.top - screen.top > screen.bottom - bar.bottom) {
+                    dock.edge = Edge::Bottom;
+                    r.bottom = std::min(screen.bottom, bar.top);
+                    r.top = r.bottom - depth;
+                } else {
+                    dock.edge = Edge::Top;
+                    r.top = std::max(screen.top, bar.bottom);
+                    r.bottom = r.top + depth;
+                }
+            } else {
+                LONG fullTop = std::max(screen.top, bar.top);
+                LONG fullBottom = std::min(screen.bottom, bar.bottom);
+                LONG fullLen = std::max<LONG>(0, fullBottom - fullTop);
+                LONG minLen = std::min<LONG>(fullLen, (LONG) std::lround(80.0f * activeScale));
+                LONG spanLen = std::max(minLen, (LONG) std::lround((float) fullLen * (float) rhythmSpan() / 100.0f));
+                r.top = fullTop + (fullLen - spanLen) / 2;
+                r.bottom = r.top + spanLen;
+                int depth = std::min(layoutBars(r.bottom - r.top).depth, std::max(0, room));
+                if (bar.left - screen.left > screen.right - bar.right) {
+                    dock.edge = Edge::Right;
+                    r.right = std::min(screen.right, bar.left);
+                    r.left = r.right - depth;
+                } else {
+                    dock.edge = Edge::Left;
+                    r.left = std::max(screen.left, bar.right);
+                    r.right = r.left + depth;
+                }
+            }
+        }
+
+        void updateTaskbarDock(HMONITOR monitor, const MONITORINFO& info) {
+            Taskbar bar = taskbarFor(monitor);
+            MONITORINFO target = info;
+            if (bar.monitor != monitor && !GetMonitorInfoW(bar.monitor, &target)) {
+                dock.bounds = {};
+                return;
+            }
+            dock.monitor = bar.monitor;
+            RECT rect{};
+            if (bar.window && IsWindowVisible(bar.window)) {
+                GetWindowRect(bar.window, &rect);
+            }
+            placeDock(target, rect);
+        }
+
+        RECT workAreaAt(POINT point, bool updateDock = false) {
             HMONITOR monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
             MONITORINFO info = {};
             info.cbSize = sizeof(info);
             if (GetMonitorInfoW(monitor, &info)) {
+                if (updateDock && rhythmEnabled()) {
+                    updateTaskbarDock(monitor, info);
+                }
                 return info.rcWork;
             }
-            RECT fallback = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
-            return fallback;
+            return {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
         }
 
         void loadAnchor() {
@@ -1818,7 +2671,7 @@ namespace DesktopLyrics {
 
         void clampPlacement(int& x, int& y, int w, int h, bool snap) {
             POINT center = {x + w / 2, y + h / 2};
-            RECT work = workAreaAt(center);
+            RECT work = workAreaAt(center, true);
             if (snap) {
                 int edge = (int) std::lround(EDGE_SNAP * activeScale);
                 int middle = (work.left + work.right) / 2;
@@ -1883,6 +2736,15 @@ namespace DesktopLyrics {
         }
 
         LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+            if (hwnd == dock.overlay) {
+                if (message == WM_NCHITTEST) {
+                    return HTTRANSPARENT;
+                }
+                if (message == WM_NCDESTROY) {
+                    dock.overlay = nullptr;
+                }
+                return DefWindowProcW(hwnd, message, wParam, lParam);
+            }
             switch (message) {
                 case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
                 case WM_SETCURSOR:
@@ -1967,6 +2829,7 @@ namespace DesktopLyrics {
                         window = nullptr;
                         visible = false;
                         clickThrough = false;
+                        closeDock();
                     }
                     break;
                 default: break;
@@ -2000,6 +2863,17 @@ namespace DesktopLyrics {
             return window != nullptr;
         }
 
+        HBITMAP createBitmap(int w, int h, void** data) {
+            BITMAPINFO info = {};
+            info.bmiHeader.biSize = sizeof(info.bmiHeader);
+            info.bmiHeader.biWidth = w;
+            info.bmiHeader.biHeight = -h;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            info.bmiHeader.biCompression = BI_RGB;
+            return CreateDIBSection(memory, &info, DIB_RGB_COLORS, data, nullptr, 0);
+        }
+
         bool ensureSurface(int w, int h) {
             if (bitmap != nullptr && surfaceW == w && surfaceH == h) {
                 return true;
@@ -2012,14 +2886,7 @@ namespace DesktopLyrics {
                 DeleteObject(bitmap);
                 bitmap = nullptr;
             }
-            BITMAPINFO info = {};
-            info.bmiHeader.biSize = sizeof(info.bmiHeader);
-            info.bmiHeader.biWidth = w;
-            info.bmiHeader.biHeight = -h;
-            info.bmiHeader.biPlanes = 1;
-            info.bmiHeader.biBitCount = 32;
-            info.bmiHeader.biCompression = BI_RGB;
-            bitmap = CreateDIBSection(memory, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+            bitmap = createBitmap(w, h, &bits);
             if (bitmap == nullptr) {
                 return false;
             }
@@ -2057,42 +2924,51 @@ namespace DesktopLyrics {
             return complete;
         }
 
-        bool coveredByFullscreen() {
+        HMONITOR fullscreenMonitor() {
             HWND front = GetForegroundWindow();
-            if (front == nullptr || front == window || front == GetShellWindow() || front == GetDesktopWindow()) {
-                return false;
+            if (front == nullptr || front == window || front == dock.overlay || front == GetShellWindow() ||
+                front == GetDesktopWindow()) {
+                return nullptr;
             }
             DWORD process = 0;
             GetWindowThreadProcessId(front, &process);
             if (process == GetCurrentProcessId()) {
-                return false;
+                return nullptr;
             }
             wchar_t name[64] = {};
             GetClassNameW(front, name, 64);
             if (std::wcscmp(name, L"WorkerW") == 0 || std::wcscmp(name, L"Progman") == 0 ||
-                std::wcscmp(name, L"Shell_TrayWnd") == 0) {
-                return false;
+                std::wcscmp(name, L"Shell_TrayWnd") == 0 || std::wcscmp(name, L"Shell_SecondaryTrayWnd") == 0) {
+                return nullptr;
             }
             RECT frontRect;
             if (!GetWindowRect(front, &frontRect)) {
-                return false;
+                return nullptr;
             }
-            POINT center = {windowX + windowW / 2, windowY + windowH / 2};
-            HMONITOR monitor = MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST);
-            if (MonitorFromWindow(front, MONITOR_DEFAULTTONULL) != monitor) {
-                return false;
-            }
+            HMONITOR monitor = MonitorFromWindow(front, MONITOR_DEFAULTTONULL);
             MONITORINFO info = {};
             info.cbSize = sizeof(info);
             if (!GetMonitorInfoW(monitor, &info)) {
-                return false;
+                return nullptr;
             }
             const RECT& screen = info.rcMonitor;
-            return frontRect.left <= screen.left && frontRect.top <= screen.top && frontRect.right >= screen.right &&
-                    frontRect.bottom >= screen.bottom;
+            bool fills = frontRect.left <= screen.left && frontRect.top <= screen.top &&
+                    frontRect.right >= screen.right && frontRect.bottom >= screen.bottom;
+            return fills ? monitor : nullptr;
+        }
+
+        void closeDock() {
+            if (dock.overlay != nullptr) {
+                DestroyWindow(dock.overlay);
+            }
+            if (dock.bitmap != nullptr) {
+                DeleteObject(dock.bitmap);
+            }
+            dock = {};
         }
 
         void hide() {
+            closeDock();
             if (window != nullptr && visible) {
                 ShowWindow(window, SW_HIDE);
             }
@@ -2102,6 +2978,7 @@ namespace DesktopLyrics {
             placed = false;
             vacant = true;
             presence = 0.0f;
+            rhythm.reset();
             hover = 0.0f;
             lockShown = 0.0f;
             inside = 0.0f;
@@ -2291,13 +3168,304 @@ namespace DesktopLyrics {
         }
 
         bool remember(const std::vector<unsigned char>& data, size_t offset) {
-            bool same = lastFrame.size() >= offset + data.size() &&
-                    std::memcmp(lastFrame.data() + offset, data.data(), data.size()) == 0;
-            if (lastFrame.size() < offset + data.size()) {
-                lastFrame.resize(offset + data.size());
+            auto* previous = lastFrame.data() + offset;
+            if (std::memcmp(previous, data.data(), data.size()) == 0) {
+                return true;
             }
-            std::memcpy(lastFrame.data() + offset, data.data(), data.size());
-            return same;
+            std::memcpy(previous, data.data(), data.size());
+            return false;
+        }
+
+        bool updateSurface(int w, int h, bool withChrome) {
+            size_t bytes = (size_t) w * (size_t) h * 4;
+            size_t total = bytes * (withChrome ? 4 : 2);
+            float mask = maskCenter * 1000.0f + maskCore + regionTop * 7.0f + regionBottom * 13.0f;
+            bool same = lastFrame.size() == total && mask == lastMask;
+            lastMask = mask;
+            lastFrame.resize(total);
+            same = remember(shadowPixels, bytes) && same;
+            if (withChrome) {
+                same = remember(chromePixels, bytes * 2) && same;
+                same = remember(chromeShadowPixels, bytes * 3) && same;
+            }
+            if (remember(pixels, 0) && same) {
+                return false;
+            }
+            compose(w, h, withChrome);
+            return true;
+        }
+
+        bool updateLayer(HWND target, int x, int y, int w, int h) {
+            POINT position = {x, y};
+            SIZE size = {w, h};
+            POINT source = {0, 0};
+            BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+            return UpdateLayeredWindow(target, nullptr, &position, &size, memory, &source, 0, &blend, ULW_ALPHA);
+        }
+
+        void paintDock() {
+            bool vertical = dock.edge == Edge::Left || dock.edge == Edge::Right;
+            bool reverse = dock.edge == Edge::Right || dock.edge == Edge::Bottom;
+            int length = vertical ? dock.height : dock.width;
+            int depth = vertical ? dock.width : dock.height;
+            if (length <= 0 || depth <= 0) {
+                return;
+            }
+            auto bars = layoutBars(length);
+            int count = bars.count;
+            float pitch = bars.pitch;
+            float radius = std::min(bars.thickness, (float) depth - 1.0f) * 0.5f;
+            float availBarH = std::max(radius * 2.0f + 1.0f, (float) depth - (float) bars.glowPad);
+            float baseStub = std::max(radius * 2.0f, 2.5f * activeScale);
+            float baselineH = std::max(1.25f, 1.6f * activeScale);
+            uint32_t color = rhythmColor();
+            float baseR = (float) ((color >> 16) & 0xFFu);
+            float baseG = (float) ((color >> 8) & 0xFFu);
+            float baseB = (float) (color & 0xFFu);
+
+            auto* dst = static_cast<uint32_t*>(dock.pixels);
+            std::fill_n(dst, (size_t) length * (size_t) depth, 0u);
+            int step = (vertical ? 1 : dock.width) * (reverse ? -1 : 1);
+
+            auto blendOver = [](uint32_t& target, float sr, float sg, float sb, float sa) {
+                if (sa <= 0.001f) {
+                    return;
+                }
+                float da = (float) ((target >> 24) & 0xFFu) / 255.0f;
+                float dr = (float) ((target >> 16) & 0xFFu);
+                float dg = (float) ((target >> 8) & 0xFFu);
+                float db = (float) (target & 0xFFu);
+                float inv = 1.0f - sa;
+                float oa = sa + da * inv;
+                float orv = std::min(255.0f, sr + dr * inv);
+                float ogv = std::min(255.0f, sg + dg * inv);
+                float obv = std::min(255.0f, sb + db * inv);
+                uint32_t ua = (uint32_t) std::clamp((int) (oa * 255.0f + 0.5f), 0, 255);
+                uint32_t ur = std::min(ua, (uint32_t) std::clamp((int) (orv + 0.5f), 0, 255));
+                uint32_t ug = std::min(ua, (uint32_t) std::clamp((int) (ogv + 0.5f), 0, 255));
+                uint32_t ub = std::min(ua, (uint32_t) std::clamp((int) (obv + 0.5f), 0, 255));
+                target = (ua << 24) | (ur << 16) | (ug << 8) | ub;
+            };
+
+            auto blendGlow = [](uint32_t& target, float gr, float gg, float gb, float ga) {
+                if (ga <= 0.001f) {
+                    return;
+                }
+                float da = (float) ((target >> 24) & 0xFFu) / 255.0f;
+                float dr = (float) ((target >> 16) & 0xFFu);
+                float dg = (float) ((target >> 8) & 0xFFu);
+                float db = (float) (target & 0xFFu);
+                float oa = 1.0f - (1.0f - da) * (1.0f - ga);
+                float orv = std::min(255.0f * oa, dr + gr * (1.0f - dr / 255.0f));
+                float ogv = std::min(255.0f * oa, dg + gg * (1.0f - dg / 255.0f));
+                float obv = std::min(255.0f * oa, db + gb * (1.0f - db / 255.0f));
+                uint32_t ua = (uint32_t) std::clamp((int) (oa * 255.0f + 0.5f), 0, 255);
+                uint32_t ur = std::min(ua, (uint32_t) std::clamp((int) (orv + 0.5f), 0, 255));
+                uint32_t ug = std::min(ua, (uint32_t) std::clamp((int) (ogv + 0.5f), 0, 255));
+                uint32_t ub = std::min(ua, (uint32_t) std::clamp((int) (obv + 0.5f), 0, 255));
+                target = (ua << 24) | (ur << 16) | (ug << 8) | ub;
+            };
+
+            float masterAlpha = shown * rhythm.gain;
+            if (masterAlpha <= 0.001f) {
+                return;
+            }
+
+            std::vector<float> levels((size_t) count, 0.0f);
+            for (int i = 0; i < count; i++) {
+                levels[(size_t) i] = rhythm.sampleBar(i, count, false);
+            }
+
+            // Pass 1: luminous soft glow behind rising active spires
+            for (int i = 0; i < count; i++) {
+                float level = levels[(size_t) i];
+                float glowStrength = smooth((level - 0.10f) / 0.52f);
+                if (glowStrength <= 0.004f) {
+                    continue;
+                }
+                float center = bars.start + (float) i * pitch;
+                float barH = std::lerp(baseStub, availBarH, level);
+                float glowR = radius + (6.0f + 9.5f * glowStrength) * activeScale;
+                float topGlow = std::min((float) bars.glowPad, 4.5f * activeScale + 5.5f * activeScale * glowStrength);
+                int x0 = std::max(0, (int) std::floor(center - glowR));
+                int x1 = std::min(length, (int) std::ceil(center + glowR) + 1);
+                int bodyRows = std::clamp((int) std::floor(barH - radius), 0, depth);
+                int totalRows = std::min(depth, (int) std::ceil(barH + topGlow));
+                float maxGlowAlpha = 0.34f * glowStrength * masterAlpha;
+                float invCapSpan = 1.0f / std::max(1.0f, radius + topGlow);
+                for (int x = x0; x < x1; x++) {
+                    float dx = std::fabs((float) x + 0.5f - center);
+                    float hx = std::clamp(1.0f - dx / glowR, 0.0f, 1.0f);
+                    float gx = hx * hx;
+                    float bodyA = maxGlowAlpha * gx;
+                    if (bodyA <= 0.002f) {
+                        continue;
+                    }
+                    float bodyR = baseR * bodyA;
+                    float bodyG = baseG * bodyA;
+                    float bodyB = baseB * bodyA;
+                    uint32_t ua = (uint32_t) std::clamp((int) (bodyA * 255.0f + 0.5f), 0, 255);
+                    uint32_t bodyGlowPx = (ua << 24) |
+                            (std::min(ua, (uint32_t) std::clamp((int) (bodyR + 0.5f), 0, 255)) << 16) |
+                            (std::min(ua, (uint32_t) std::clamp((int) (bodyG + 0.5f), 0, 255)) << 8) |
+                            std::min(ua, (uint32_t) std::clamp((int) (bodyB + 0.5f), 0, 255));
+                    int at = (vertical ? x * dock.width : x) + (reverse ? (1 - depth) * step : 0);
+                    for (int y = 0; y < bodyRows; y++, at += step) {
+                        if (dst[at] == 0u) {
+                            dst[at] = bodyGlowPx;
+                        } else {
+                            blendGlow(dst[at], bodyR, bodyG, bodyB, bodyA);
+                        }
+                    }
+                    for (int y = bodyRows; y < totalRows; y++, at += step) {
+                        float dy = (float) y + 0.5f - (barH - radius);
+                        float gy = dy <= 0.0f ? 1.0f : std::clamp(1.0f - dy * invCapSpan, 0.0f, 1.0f);
+                        float a = bodyA * gy * gy;
+                        if (a > 0.002f) {
+                            blendGlow(dst[at], baseR * a, baseG * a, baseB * a, a);
+                        }
+                    }
+                }
+            }
+
+            // Pass 2: crisp horizontal horizon baseline
+            int baseRows = std::min(depth, (int) std::ceil(baselineH + 1.5f));
+            float lineR = std::lerp(baseR, 255.0f, 0.28f);
+            float lineG = std::lerp(baseG, 255.0f, 0.28f);
+            float lineB = std::lerp(baseB, 255.0f, 0.28f);
+            for (int x = 0; x < length; x++) {
+                float lineOpacity = 0.72f * masterAlpha;
+                if (lineOpacity <= 0.002f) {
+                    continue;
+                }
+                int at = (vertical ? x * dock.width : x) + (reverse ? (1 - depth) * step : 0);
+                for (int y = 0; y < baseRows; y++, at += step) {
+                    float cov = std::clamp(baselineH - (float) y, 0.0f, 1.0f);
+                    float a = cov * lineOpacity;
+                    if (a > 0.002f) {
+                        blendOver(dst[at], lineR * a, lineG * a, lineB * a, a);
+                    }
+                }
+            }
+
+            // Pass 3: crisp anti-aliased rounded vertical bars with luminous spine
+            for (int i = 0; i < count; i++) {
+                float level = levels[(size_t) i];
+                float opacity = masterAlpha;
+                if (opacity <= 0.002f) {
+                    continue;
+                }
+                float center = bars.start + (float) i * pitch;
+                float barH = std::lerp(baseStub, availBarH, level);
+                float lift = smooth((level - 0.12f) / 0.65f);
+                float coreR = std::lerp(baseR, 255.0f, 0.36f * lift);
+                float coreG = std::lerp(baseG, 255.0f, 0.36f * lift);
+                float coreB = std::lerp(baseB, 255.0f, 0.36f * lift);
+                float shadeScale = 0.24f * (1.0f - 0.5f * lift);
+                float reach = radius + 1.8f;
+                int x0 = std::max(0, (int) std::floor(center - reach));
+                int x1 = std::min(length, (int) std::ceil(center + reach) + 1);
+                int bodyRows = std::clamp((int) std::floor(barH - radius), 0, depth);
+                int totalRows = std::min(depth, (int) std::ceil(barH + 1.8f));
+                for (int x = x0; x < x1; x++) {
+                    float dx = (float) x + 0.5f - center;
+                    float bodyDist = std::fabs(dx) - radius;
+                    float bodyFill = std::clamp(0.5f - bodyDist, 0.0f, 1.0f);
+                    float bodyShade = shadeScale * std::clamp(1.5f - bodyDist, 0.0f, 1.0f);
+                    float bodySa = opacity * (bodyFill + bodyShade * (1.0f - bodyFill));
+                    float bodyFOp = bodyFill * opacity;
+                    float bodySr = coreR * bodyFOp;
+                    float bodySg = coreG * bodyFOp;
+                    float bodySb = coreB * bodyFOp;
+                    uint32_t bodyUa = (uint32_t) std::clamp((int) (bodySa * 255.0f + 0.5f), 0, 255);
+                    uint32_t bodyPx = (bodyUa << 24) |
+                            (std::min(bodyUa, (uint32_t) std::clamp((int) (bodySr + 0.5f), 0, 255)) << 16) |
+                            (std::min(bodyUa, (uint32_t) std::clamp((int) (bodySg + 0.5f), 0, 255)) << 8) |
+                            std::min(bodyUa, (uint32_t) std::clamp((int) (bodySb + 0.5f), 0, 255));
+                    int at = (vertical ? x * dock.width : x) + (reverse ? (1 - depth) * step : 0);
+                    if (bodySa > 0.002f) {
+                        for (int y = 0; y < bodyRows; y++, at += step) {
+                            if (dst[at] == 0u) {
+                                dst[at] = bodyPx;
+                            } else {
+                                blendOver(dst[at], bodySr, bodySg, bodySb, bodySa);
+                            }
+                        }
+                    } else {
+                        at += bodyRows * step;
+                    }
+                    for (int y = bodyRows; y < totalRows; y++, at += step) {
+                        float dy = (float) y + 0.5f - (barH - radius);
+                        float dist = dy <= 0.0f ? bodyDist : (std::sqrt(dx * dx + dy * dy) - radius);
+                        float fill = std::clamp(0.5f - dist, 0.0f, 1.0f);
+                        float shade = shadeScale * std::clamp(1.5f - dist, 0.0f, 1.0f);
+                        float sa = opacity * (fill + shade * (1.0f - fill));
+                        if (sa > 0.002f) {
+                            float fOp = fill * opacity;
+                            blendOver(dst[at], coreR * fOp, coreG * fOp, coreB * fOp, sa);
+                        }
+                    }
+                }
+            }
+        }
+
+        void presentDock() {
+            if (!rhythmEnabled()) {
+                closeDock();
+                return;
+            }
+            bool hidden = fullscreen && fullscreen == dock.monitor && !covered;
+            if (hidden || rhythm.gain <= 0.0f || shown <= 0.0f || IsRectEmpty(&dock.bounds)) {
+                if (dock.overlay && IsWindowVisible(dock.overlay)) {
+                    ShowWindow(dock.overlay, SW_HIDE);
+                }
+                return;
+            }
+            const RECT& r = dock.bounds;
+            int w = r.right - r.left;
+            int h = r.bottom - r.top;
+            if (!dock.overlay) {
+                DWORD style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+                dock.overlay = CreateWindowExW(style, CLASS_NAME, nullptr, WS_POPUP, r.left, r.top, w, h, nullptr,
+                                               nullptr, GetModuleHandleW(nullptr), nullptr);
+                if (!dock.overlay) {
+                    return;
+                }
+            }
+            if (!dock.bitmap || dock.width != w || dock.height != h) {
+                if (dock.bitmap) {
+                    DeleteObject(dock.bitmap);
+                }
+                dock.bitmap = createBitmap(w, h, &dock.pixels);
+                if (!dock.bitmap) {
+                    closeDock();
+                    return;
+                }
+                dock.width = w;
+                dock.height = h;
+            }
+            paintDock();
+            HGDIOBJ previous = SelectObject(memory, dock.bitmap);
+            if (!previous || previous == HGDI_ERROR) {
+                closeDock();
+                return;
+            }
+            bool updated = updateLayer(dock.overlay, r.left, r.top, w, h);
+            SelectObject(memory, previous);
+            if (!updated) {
+                closeDock();
+            } else {
+                if (!IsWindowVisible(dock.overlay)) {
+                    ShowWindow(dock.overlay, SW_SHOWNOACTIVATE);
+                }
+                if (window != nullptr) {
+                    if (GetWindow(window, GW_HWNDNEXT) != dock.overlay) {
+                        SetWindowPos(dock.overlay, window, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    }
+                } else {
+                    SetWindowPos(dock.overlay, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+            }
         }
 
         void present(int w, int h) {
@@ -2307,36 +3475,15 @@ namespace DesktopLyrics {
             if (withChrome) {
                 renderPass(chromeList, w, h, chromePixels);
                 renderPass(chromeShadowList, w, h, chromeShadowPixels);
-            } else {
-                chromePixels.assign((size_t) w * (size_t) h * 4, 0);
-                chromeShadowPixels.assign((size_t) w * (size_t) h * 4, 0);
             }
             RECT placedRect = {0, 0, 0, 0};
             GetWindowRect(window, &placedRect);
             bool still = placedRect.left == windowX && placedRect.top == windowY &&
                     placedRect.right - placedRect.left == w && placedRect.bottom - placedRect.top == h;
-            size_t bytes = (size_t) w * (size_t) h * 4;
-            if (lastFrame.size() != bytes * 4) {
-                lastFrame.clear();
-            }
-            bool same = remember(pixels, 0);
-            same = remember(shadowPixels, bytes) && same;
-            same = remember(chromePixels, bytes * 2) && same;
-            same = remember(chromeShadowPixels, bytes * 3) && same;
-            float mask = maskCenter * 1000.0f + maskCore + regionTop * 7.0f + regionBottom * 13.0f;
-            same = same && mask == lastMask;
-            lastMask = mask;
-            if (same && still && visible) {
+            if (!updateSurface(w, h, withChrome) && still && visible) {
                 return;
             }
-            compose(w, h, withChrome);
-            POINT position = {windowX, windowY};
-            SIZE size = {w, h};
-            POINT source = {0, 0};
-            BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-            HDC screen = GetDC(nullptr);
-            UpdateLayeredWindow(window, screen, &position, &size, memory, &source, 0, &blend, ULW_ALPHA);
-            ReleaseDC(nullptr, screen);
+            updateLayer(window, windowX, windowY, w, h);
             if (!visible) {
                 ShowWindow(window, SW_SHOWNOACTIVATE);
                 SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -2400,7 +3547,7 @@ namespace DesktopLyrics {
         if (covered && shown <= 0.0f) {
             return false;
         }
-        return Player::state() == Player::State::Playing || !settled || colorDirty || dragging || pressed >= 0 ||
+        return Player::state() == Player::State::Playing || !settled || styleDirty || dragging || pressed >= 0 ||
                 pointerIn;
     }
 
@@ -2424,8 +3571,8 @@ namespace DesktopLyrics {
     }
 
     void frame(float scale) {
-        if (!NewUi::mouseDown) {
-            saveColors();
+        if (styleUnsaved && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            saveStyle();
         }
         if (!enabled()) {
             if (window != nullptr && visible) {
@@ -2438,7 +3585,8 @@ namespace DesktopLyrics {
         }
         activeScale = std::max(0.5f, scale);
         auto now = std::chrono::steady_clock::now();
-        float dt = timed ? std::clamp(std::chrono::duration<float>(now - lastFrameTime).count(), 0.0f, 0.1f) : 0.0f;
+        float elapsed = timed ? std::chrono::duration<float>(now - lastFrameTime).count() : 0.0f;
+        float dt = std::min(elapsed, 0.1f);
         lastFrameTime = now;
         timed = true;
         clock += dt;
@@ -2459,12 +3607,17 @@ namespace DesktopLyrics {
         double seconds = std::chrono::duration<double>(now.time_since_epoch()).count();
         if (lastCover < 0.0 || seconds - lastCover >= COVER_CHECK) {
             lastCover = seconds;
-            covered = hiddenOnFullscreen() && coveredByFullscreen();
+            fullscreen = hiddenOnFullscreen() ? fullscreenMonitor() : nullptr;
+            POINT center = {windowX + windowW / 2, windowY + windowH / 2};
+            covered = fullscreen && fullscreen == MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST);
             HWND front = GetForegroundWindow();
             if (front != lastFront) {
                 lastFront = front;
                 if (visible && !covered) {
                     SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    if (dock.overlay != nullptr && IsWindowVisible(dock.overlay)) {
+                        SetWindowPos(dock.overlay, window, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    }
                 }
             }
         }
@@ -2479,8 +3632,8 @@ namespace DesktopLyrics {
         hover = approach(hover, !locked() && engaged ? 1.0f : 0.0f, 14.0f, dt);
         lockShown = approach(lockShown, engaged ? 1.0f : 0.0f, 14.0f, dt);
         shown = approach(shown, covered ? 0.0f : 1.0f, 10.0f, dt);
-        if (colorDirty) {
-            colorDirty = false;
+        if (styleDirty) {
+            styleDirty = false;
             settled = false;
         }
         ImGuiIO& io = ImGui::GetIO();
@@ -2500,6 +3653,7 @@ namespace DesktopLyrics {
         double ms = Player::position() * 1000.0;
         UiFont::setFlat(true);
         update(ms, dt);
+        updateRhythm(elapsed);
         layoutButtons(width);
         updateButtons(dt);
         paintList(shadowList, LAYER_SHADOW, w, h, width, height, ms);
@@ -2520,12 +3674,14 @@ namespace DesktopLyrics {
         UiRender::pivotY = savedPivotY;
 
         present(w, h);
+        presentDock();
         bool overUnlock = locked() && pointerIn && actionAt(pointerX, pointerY) == LOCK;
         setClickThrough(locked() && !overUnlock && pressed < 0);
     }
 
     void shutdown() {
-        saveColors();
+        saveStyle();
+        closeDock();
         if (window != nullptr) {
             DestroyWindow(window);
             window = nullptr;

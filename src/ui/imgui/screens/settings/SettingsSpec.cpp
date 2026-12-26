@@ -2,6 +2,7 @@
 #include "ui/imgui/screens/settings/SettingsScreenInternal.h"
 
 #include "ui/imgui/panel/UiRender.h"
+#include "ui/imgui/panel/UiTheme.h"
 #include "ui/imgui/screens/shell/MainWindow.h"
 #include "ui/imgui/screens/shell/Page.h"
 
@@ -19,6 +20,18 @@ namespace SettingsScreen::spec {
                 case RowKind::Action: return 3;
                 default: return 1;
             }
+        }
+
+        float heightOf(const Row& row) {
+            return row.height > 0.0f ? row.height : ::Page::ROW_H;
+        }
+
+        float rowsHeight(const std::vector<Row>& rows) {
+            float total = 0.0f;
+            for (const Row& row : rows) {
+                total += heightOf(row);
+            }
+            return total;
         }
     }
 
@@ -119,12 +132,14 @@ namespace SettingsScreen::spec {
     }
 
     Row Row::custom(std::string id, std::string label, std::string keywords,
-                    std::function<void(float y, bool blocked)> draw, RowKind kind, std::function<bool()> visible) {
+                    std::function<void(float y, bool blocked)> draw, RowKind kind, std::function<bool()> visible,
+                    float height) {
         Row row;
         row.id = std::move(id);
         row.label = std::move(label);
         row.keywords = std::move(keywords);
         row.kind = kind;
+        row.height = height;
         row.visible = std::move(visible);
         row.draw = std::move(draw);
         return row;
@@ -167,7 +182,7 @@ namespace SettingsScreen::spec {
             } else if (row.draw) {
                 row.draw(y, blocked);
             }
-            y += ::Page::ROW_H;
+            y += heightOf(row);
         }
     }
 
@@ -222,6 +237,7 @@ namespace SettingsScreen::spec {
             Group group;
             std::vector<Row> rows;
             int count = 0;
+            float bodyH = 0.0f;
         };
 
         std::vector<PreparedGroup> active;
@@ -232,9 +248,11 @@ namespace SettingsScreen::spec {
             prepared.group = std::move(group);
             if (prepared.group.custom) {
                 prepared.count = prepared.group.customCount ? prepared.group.customCount() : 0;
+                prepared.bodyH = (float) prepared.count * ::Page::ROW_H;
             } else {
                 prepared.rows = visibleRows(prepared.group);
                 prepared.count = (int) prepared.rows.size();
+                prepared.bodyH = rowsHeight(prepared.rows);
             }
             if (prepared.count <= 0) {
                 continue;
@@ -243,8 +261,7 @@ namespace SettingsScreen::spec {
                 height += ::Page::GAP;
             }
             offsets.emplace_back(prepared.group.id, height);
-            height += (!prepared.group.caption.empty() ? ::Page::CAPTION_H : 0.0f) +
-                    (float) prepared.count * ::Page::ROW_H;
+            height += (!prepared.group.caption.empty() ? ::Page::CAPTION_H : 0.0f) + prepared.bodyH;
             active.push_back(std::move(prepared));
         }
 
@@ -265,13 +282,22 @@ namespace SettingsScreen::spec {
                 ::Page::caption(item.group.caption, y);
                 y += ::Page::CAPTION_H;
             }
-            ::Page::card(y, item.count);
             if (item.group.custom) {
+                ::Page::card(y, item.count);
                 item.group.custom(y, blocked);
             } else {
+                float cardX = ::Page::columnLeft();
+                float cardW = ::Page::columnWidth();
+                ::Page::card(cardX, y, cardW, item.bodyH);
+                float divY = y;
+                for (size_t i = 0; i + 1 < item.rows.size(); i++) {
+                    divY += heightOf(item.rows[i]);
+                    UiRender::hLine(cardX + 14.0f, cardX + cardW - 14.0f, divY,
+                                    UiTheme::rowDivider(UiTheme::outlineSoft()));
+                }
                 renderRows(item.rows, y, blocked);
             }
-            y += (float) item.count * ::Page::ROW_H + ::Page::GAP;
+            y += item.bodyH + ::Page::GAP;
         }
         body.end();
     }
