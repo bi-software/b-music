@@ -8,6 +8,7 @@
 #include "app/music/MusicApi.h"
 #include "app/music/MusicSearch.h"
 #include "app/music/Recognizer.h"
+#include "app/player/DiscordRpc.h"
 #include "app/player/MvPlayer.h"
 #include "app/player/Player.h"
 #include "app/system/ProxyHttp.h"
@@ -19,6 +20,7 @@ namespace Services {
         MusicApi::start();
         Account::start();
         Player::start();
+        DiscordRpc::start();
         Downloads::start();
         LocalIndex::start();
         LocalMusic::start();
@@ -29,6 +31,7 @@ namespace Services {
         Login::poll();
         MusicSearch::poll();
         Player::poll();
+        DiscordRpc::poll();
         Lyrics::poll();
         MvPlayer::poll();
         Downloads::poll();
@@ -43,6 +46,7 @@ namespace Services {
         LocalIndex::stop();
         Downloads::stop();
         MvPlayer::close();
+        DiscordRpc::stop();
         Player::stop();
         Login::stop();
         Account::stop();

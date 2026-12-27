@@ -1,5 +1,6 @@
 #include "ui/imgui/screens/settings/SettingsScreenInternal.h"
 
+#include "app/player/DiscordRpc.h"
 #include "app/system/Paths.h"
 #include "app/system/Platform.h"
 #include "app/system/ProxyHttp.h"
@@ -460,6 +461,19 @@ namespace SettingsScreen::detail {
                 FontPicker::openUi();
             }
         }
+
+        void discordEnableRow(float y, bool blocked) {
+            const std::string label = "启用 Discord RPC";
+            Page::label(label, y);
+            DiscordRpc::Status st = DiscordRpc::status();
+            if (st != DiscordRpc::Status::Disabled) {
+                uint32_t color = st == DiscordRpc::Status::Connected ? UiTheme::success() : UiTheme::textMuted();
+                note(label, DiscordRpc::statusText(), y, color);
+            }
+            toggle(
+                    "settings#discordRpc", [] { return DiscordRpc::enabled(); },
+                    [](bool on) { DiscordRpc::setEnabled(on); }, y, blocked);
+        }
     }
 
     void requestRevealTools() {
@@ -774,6 +788,36 @@ namespace SettingsScreen::detail {
                                      [] { return configFlag("desktopIconProgress", true); },
                                      [](bool on) { setConfigFlag("desktopIconProgress", on); },
                                      "任务栏 程序坞 进度 桌面 dock taskbar progress"),
+                     };
+                 }},
+                {"general.discord", "Discord RPC",
+                 [] {
+                     return std::vector<Row>{
+                             Row::custom("settings#discordRpc", "启用 Discord RPC",
+                                         "discord rpc rich presence 状态 正在听 听歌状态 社交", discordEnableRow,
+                                         RowKind::Select),
+                             Row::select(
+                                     "settings#discordRpcDisplay", "状态栏显示",
+                                     [] {
+                                         return ModeBinding::mapped<DiscordRpc::DisplayMode>(
+                                                 "settings#discordRpcDisplay", [] { return DiscordRpc::displayMode(); },
+                                                 [](DiscordRpc::DisplayMode mode) { DiscordRpc::setDisplayMode(mode); },
+                                                 {{DiscordRpc::DisplayMode::Song, "歌曲名"},
+                                                  {DiscordRpc::DisplayMode::Artist, "歌手名"},
+                                                  {DiscordRpc::DisplayMode::App, "应用名称"}});
+                                     },
+                                     "discord rpc 状态 显示 歌曲 歌手 应用 status display", SELECT_W,
+                                     DiscordRpc::enabled),
+                             Row::toggle(
+                                     "settings#discordRpcShowPaused", "暂停时保持显示",
+                                     [] { return DiscordRpc::showWhenPaused(); },
+                                     [](bool on) { DiscordRpc::setShowWhenPaused(on); },
+                                     "discord rpc 暂停 隐藏 保持 paused", DiscordRpc::enabled),
+                             Row::toggle(
+                                     "settings#discordRpcShowButton", "显示 B Music 链接按钮",
+                                     [] { return DiscordRpc::showButton(); },
+                                     [](bool on) { DiscordRpc::setShowButton(on); },
+                                     "discord rpc 按钮 链接 项目 button link github", DiscordRpc::enabled),
                      };
                  }},
                 {"general.search", "搜索",

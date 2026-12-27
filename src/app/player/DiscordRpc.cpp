@@ -1,0 +1,999 @@
+#include "app/player/DiscordRpc.h"
+#include "app/player/Player.h"
+#include "app/system/AppInfo.h"
+#include "app/system/Config.h"
+#include "app/system/Json.h"
+
+#include <nlohmann/json.hpp>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+#include <cstdlib>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdint>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace DiscordRpc {
+
+    namespace {
+        using Clock = std::chrono::steady_clock;
+
+        constexpr const char* APP_ID = "1586733346099040431";
+        constexpr const char* APP_ICON_KEY = "logo";
+        constexpr const char* APP_REPO_URL = "https://github.com/bi-software/b-music";
+
+        constexpr const char* KEY_ENABLED = "discordRpcEnabled";
+        constexpr const char* KEY_DISPLAY = "discordRpcDisplay";
+        constexpr const char* KEY_SHOW_PAUSED = "discordRpcShowPaused";
+        constexpr const char* KEY_SHOW_BUTTON = "discordRpcShowButton";
+
+        constexpr std::uint32_t OP_HANDSHAKE = 0;
+        constexpr std::uint32_t OP_FRAME = 1;
+        constexpr std::uint32_t OP_CLOSE = 2;
+        constexpr std::uint32_t OP_PING = 3;
+        constexpr std::uint32_t OP_PONG = 4;
+
+        constexpr std::uint32_t MAX_FRAME_BYTES = 64u * 1024u;
+        constexpr auto RETRY_INTERVAL = std::chrono::seconds(5);
+        constexpr auto MIN_UPDATE_INTERVAL = std::chrono::milliseconds(1000);
+        constexpr auto DEBOUNCE_DELAY = std::chrono::milliseconds(350);
+        constexpr auto HANDSHAKE_TIMEOUT = std::chrono::milliseconds(2500);
+        constexpr double DRIFT_THRESHOLD_SECONDS = 2.5;
+
+        struct TrackSnapshot {
+            bool hasSong = false;
+            std::int64_t songId = 0;
+            std::string title;
+            std::string artists;
+            std::string album;
+            std::string cover;
+            bool playing = false;
+            double position = 0.0;
+            double duration = 0.0;
+            double speed = 1.0;
+            Clock::time_point sampledAt{};
+        };
+
+        std::mutex stateLock;
+        std::condition_variable wake;
+        std::thread worker;
+        std::atomic<bool> running{false};
+        bool stopping = false;
+
+        bool rpcEnabled = false;
+        DisplayMode rpcDisplay = DisplayMode::Song;
+        bool rpcShowPaused = true;
+        bool rpcShowButton = true;
+
+        Status currentStatus = Status::Disabled;
+        std::string connectedUser;
+
+        TrackSnapshot desired;
+        std::uint64_t desiredVersion = 0;
+        Clock::time_point desiredChangedAt{};
+        std::uint64_t configVersion = 0;
+
+        bool pollHasPrev = false;
+        bool pollHasSong = false;
+        std::int64_t pollSongId = 0;
+        std::string pollTitle;
+        std::string pollArtists;
+        std::string pollAlbum;
+        std::string pollCover;
+        bool pollPlaying = false;
+        double pollDuration = 0.0;
+        double pollSpeed = 1.0;
+        std::uint64_t pollSeeks = 0;
+        double pollSyncedPos = 0.0;
+        Clock::time_point pollSyncedAt{};
+
+        DisplayMode parseDisplayMode(const std::string& value) {
+            if (value == "artist") {
+                return DisplayMode::Artist;
+            }
+            if (value == "app") {
+                return DisplayMode::App;
+            }
+            return DisplayMode::Song;
+        }
+
+        const char* displayModeKey(DisplayMode mode) {
+            switch (mode) {
+                case DisplayMode::Artist: return "artist";
+                case DisplayMode::App: return "app";
+                case DisplayMode::Song:
+                default: return "song";
+            }
+        }
+
+        int statusDisplayType(DisplayMode mode) {
+            switch (mode) {
+                case DisplayMode::App: return 0;
+                case DisplayMode::Artist: return 1;
+                case DisplayMode::Song:
+                default: return 2;
+            }
+        }
+
+        size_t utf8Codepoints(const std::string& text) {
+            size_t count = 0;
+            for (unsigned char c : text) {
+                if ((c & 0xC0u) != 0x80u) {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        std::string truncateUtf8(const std::string& text, size_t maxBytes) {
+            if (text.size() <= maxBytes) {
+                return text;
+            }
+            if (maxBytes <= 3) {
+                return text.substr(0, maxBytes);
+            }
+            size_t limit = maxBytes - 3;
+            size_t i = 0;
+            size_t lastBoundary = 0;
+            while (i < text.size()) {
+                unsigned char c = (unsigned char) text[i];
+                size_t step = 1;
+                if ((c & 0x80u) == 0) {
+                    step = 1;
+                } else if ((c & 0xE0u) == 0xC0u) {
+                    step = 2;
+                } else if ((c & 0xF0u) == 0xE0u) {
+                    step = 3;
+                } else if ((c & 0xF8u) == 0xF0u) {
+                    step = 4;
+                }
+                if (i + step > limit) {
+                    break;
+                }
+                i += step;
+                lastBoundary = i;
+            }
+            return text.substr(0, lastBoundary) + "...";
+        }
+
+        std::string fitDiscordField(const std::string& text, size_t maxBytes = 128) {
+            if (text.empty()) {
+                return {};
+            }
+            std::string out = truncateUtf8(text, maxBytes);
+            if (utf8Codepoints(out) < 2) {
+                out += "\xE2\x80\x8B";
+            }
+            return out;
+        }
+
+        std::string normalizeCoverUrl(const std::string& raw) {
+            if (raw.empty()) {
+                return {};
+            }
+            std::string url = raw;
+            if (url.rfind("http://", 0) == 0) {
+                url.replace(0, 7, "https://");
+            }
+            if (url.rfind("https://", 0) != 0) {
+                return {};
+            }
+            if (url.find("music.126.net/") != std::string::npos && url.find('?') == std::string::npos) {
+                url += "?param=512y512";
+            }
+            if (url.size() > 256) {
+                return {};
+            }
+            return url;
+        }
+
+        std::uint32_t currentPid() {
+#ifdef _WIN32
+            return (std::uint32_t) GetCurrentProcessId();
+#else
+            return (std::uint32_t) getpid();
+#endif
+        }
+
+        std::int64_t currentEpochSeconds() {
+            return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+                    .count();
+        }
+
+        void writeLe32(std::uint8_t* dst, std::uint32_t value) {
+            dst[0] = (std::uint8_t) (value & 0xFFu);
+            dst[1] = (std::uint8_t) ((value >> 8) & 0xFFu);
+            dst[2] = (std::uint8_t) ((value >> 16) & 0xFFu);
+            dst[3] = (std::uint8_t) ((value >> 24) & 0xFFu);
+        }
+
+        std::uint32_t readLe32(const std::uint8_t* src) {
+            return (std::uint32_t) src[0] | ((std::uint32_t) src[1] << 8) | ((std::uint32_t) src[2] << 16) |
+                    ((std::uint32_t) src[3] << 24);
+        }
+
+        class IpcPipe {
+        public:
+            ~IpcPipe() {
+                close();
+            }
+
+            bool isOpen() const {
+#ifdef _WIN32
+                return handle != INVALID_HANDLE_VALUE;
+#else
+                return fd >= 0;
+#endif
+            }
+
+            bool connect() {
+                close();
+#ifdef _WIN32
+                for (int i = 0; i < 10; i++) {
+                    std::string path = "\\\\.\\pipe\\discord-ipc-" + std::to_string(i);
+                    HANDLE h = CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0,
+                                           nullptr);
+                    if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY) {
+                        if (WaitNamedPipeA(path.c_str(), 100)) {
+                            h = CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0,
+                                            nullptr);
+                        }
+                    }
+                    if (h != INVALID_HANDLE_VALUE) {
+                        DWORD mode = PIPE_READMODE_BYTE;
+                        SetNamedPipeHandleState(h, &mode, nullptr, nullptr);
+                        handle = h;
+                        return true;
+                    }
+                }
+                return false;
+#else
+                std::vector<std::string> roots;
+                for (const char* env : {"XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"}) {
+                    const char* value = std::getenv(env);
+                    if (value != nullptr && value[0] != '\0') {
+                        std::string dir(value);
+                        while (dir.size() > 1 && dir.back() == '/') {
+                            dir.pop_back();
+                        }
+                        if (std::find(roots.begin(), roots.end(), dir) == roots.end()) {
+                            roots.push_back(dir);
+                        }
+                    }
+                }
+                if (std::find(roots.begin(), roots.end(), "/tmp") == roots.end()) {
+                    roots.emplace_back("/tmp");
+                }
+                std::vector<std::string> dirs;
+                for (const std::string& root : roots) {
+                    dirs.push_back(root);
+                    dirs.push_back(root + "/app/com.discordapp.Discord");
+                    dirs.push_back(root + "/snap.discord");
+                }
+                for (const std::string& dir : dirs) {
+                    for (int i = 0; i < 10; i++) {
+                        std::string path = dir + "/discord-ipc-" + std::to_string(i);
+                        if (path.size() >= sizeof(sockaddr_un::sun_path)) {
+                            continue;
+                        }
+                        int sock = ::socket(AF_UNIX, SOCK_STREAM, 0);
+                        if (sock < 0) {
+                            continue;
+                        }
+                        sockaddr_un addr{};
+                        addr.sun_family = AF_UNIX;
+                        std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
+                        if (::connect(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0) {
+#ifdef SO_NOSIGPIPE
+                            int one = 1;
+                            setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+                            int flags = fcntl(sock, F_GETFL, 0);
+                            if (flags >= 0) {
+                                fcntl(sock, F_SETFL, flags | O_NONBLOCK);
+                            }
+                            fd = sock;
+                            return true;
+                        }
+                        ::close(sock);
+                    }
+                }
+                return false;
+#endif
+            }
+
+            void close() {
+#ifdef _WIN32
+                if (handle != INVALID_HANDLE_VALUE) {
+                    CloseHandle(handle);
+                    handle = INVALID_HANDLE_VALUE;
+                }
+#else
+                if (fd >= 0) {
+                    ::close(fd);
+                    fd = -1;
+                }
+#endif
+            }
+
+            bool sendFrame(std::uint32_t opcode, const std::string& payload) {
+                if (!isOpen() || payload.size() > MAX_FRAME_BYTES) {
+                    return false;
+                }
+                std::vector<std::uint8_t> packet(8 + payload.size());
+                writeLe32(packet.data(), opcode);
+                writeLe32(packet.data() + 4, (std::uint32_t) payload.size());
+                if (!payload.empty()) {
+                    std::memcpy(packet.data() + 8, payload.data(), payload.size());
+                }
+                return writeAll(packet.data(), packet.size());
+            }
+
+            enum class ReadState { None, Frame, Broken };
+
+            ReadState tryReadFrame(std::uint32_t& opcode, std::string& payload) {
+                if (!isOpen()) {
+                    return ReadState::Broken;
+                }
+#ifdef _WIN32
+                DWORD available = 0;
+                if (!PeekNamedPipe(handle, nullptr, 0, nullptr, &available, nullptr)) {
+                    return ReadState::Broken;
+                }
+                if (available < 8) {
+                    return ReadState::None;
+                }
+                std::uint8_t header[8];
+                if (!readExact(header, 8)) {
+                    return ReadState::Broken;
+                }
+                opcode = readLe32(header);
+                std::uint32_t length = readLe32(header + 4);
+                if (length > MAX_FRAME_BYTES) {
+                    return ReadState::Broken;
+                }
+                payload.resize(length);
+                if (length > 0 && !readExact(reinterpret_cast<std::uint8_t*>(payload.data()), length)) {
+                    return ReadState::Broken;
+                }
+                return ReadState::Frame;
+#else
+                pollfd pfd{};
+                pfd.fd = fd;
+                pfd.events = POLLIN;
+                int ready = ::poll(&pfd, 1, 0);
+                if (ready < 0) {
+                    return errno == EINTR ? ReadState::None : ReadState::Broken;
+                }
+                if (ready == 0) {
+                    return ReadState::None;
+                }
+                if ((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 && (pfd.revents & POLLIN) == 0) {
+                    return ReadState::Broken;
+                }
+                std::uint8_t header[8];
+                if (!readExact(header, 8)) {
+                    return ReadState::Broken;
+                }
+                opcode = readLe32(header);
+                std::uint32_t length = readLe32(header + 4);
+                if (length > MAX_FRAME_BYTES) {
+                    return ReadState::Broken;
+                }
+                payload.resize(length);
+                if (length > 0 && !readExact(reinterpret_cast<std::uint8_t*>(payload.data()), length)) {
+                    return ReadState::Broken;
+                }
+                return ReadState::Frame;
+#endif
+            }
+
+        private:
+            bool writeAll(const std::uint8_t* data, size_t size) {
+                size_t sent = 0;
+                while (sent < size) {
+#ifdef _WIN32
+                    DWORD written = 0;
+                    if (!WriteFile(handle, data + sent, (DWORD) (size - sent), &written, nullptr) || written == 0) {
+                        return false;
+                    }
+                    sent += written;
+#else
+#ifdef MSG_NOSIGNAL
+                    constexpr int sendFlags = MSG_NOSIGNAL;
+#else
+                    constexpr int sendFlags = 0;
+#endif
+                    ssize_t written = ::send(fd, data + sent, size - sent, sendFlags);
+                    if (written < 0) {
+                        if (errno == EINTR) {
+                            continue;
+                        }
+                        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                            pollfd pfd{fd, POLLOUT, 0};
+                            if (::poll(&pfd, 1, 500) <= 0) {
+                                return false;
+                            }
+                            continue;
+                        }
+                        return false;
+                    }
+                    if (written == 0) {
+                        return false;
+                    }
+                    sent += (size_t) written;
+#endif
+                }
+                return true;
+            }
+
+            bool readExact(std::uint8_t* data, size_t size) {
+                size_t got = 0;
+                Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(1500);
+                while (got < size) {
+#ifdef _WIN32
+                    DWORD avail = 0;
+                    if (!PeekNamedPipe(handle, nullptr, 0, nullptr, &avail, nullptr)) {
+                        return false;
+                    }
+                    if (avail == 0) {
+                        if (Clock::now() >= deadline) {
+                            return false;
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                        continue;
+                    }
+                    DWORD toRead = (DWORD) std::min<size_t>(size - got, avail);
+                    DWORD readBytes = 0;
+                    if (!ReadFile(handle, data + got, toRead, &readBytes, nullptr) || readBytes == 0) {
+                        return false;
+                    }
+                    got += readBytes;
+#else
+                    ssize_t readBytes = ::recv(fd, data + got, size - got, 0);
+                    if (readBytes < 0) {
+                        if (errno == EINTR) {
+                            continue;
+                        }
+                        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                            if (Clock::now() >= deadline) {
+                                return false;
+                            }
+                            pollfd pfd{fd, POLLIN, 0};
+                            if (::poll(&pfd, 1, 100) < 0 && errno != EINTR) {
+                                return false;
+                            }
+                            continue;
+                        }
+                        return false;
+                    }
+                    if (readBytes == 0) {
+                        return false;
+                    }
+                    got += (size_t) readBytes;
+#endif
+                }
+                return true;
+            }
+
+#ifdef _WIN32
+            HANDLE handle = INVALID_HANDLE_VALUE;
+#else
+            int fd = -1;
+#endif
+        };
+
+        void setStatus(Status value, std::string user = {}) {
+            std::lock_guard<std::mutex> guard(stateLock);
+            currentStatus = value;
+            connectedUser = std::move(user);
+        }
+
+        std::string buildActivityFrame(const TrackSnapshot& snap, DisplayMode display, bool showPaused, bool withButton,
+                                       std::uint64_t nonceSeq) {
+            nlohmann::json args;
+            args["pid"] = currentPid();
+
+            bool show = snap.hasSong && (snap.playing || showPaused);
+            if (!show) {
+                args["activity"] = nullptr;
+            } else {
+                nlohmann::json activity;
+                activity["type"] = 2;
+                activity["status_display_type"] = statusDisplayType(display);
+
+                std::string details = fitDiscordField(snap.title.empty() ? AppInfo::NAME : snap.title);
+                std::string stateText = snap.artists;
+                if (!snap.playing) {
+                    stateText = stateText.empty() ? "已暂停" : (stateText + " · 已暂停");
+                }
+                std::string state = fitDiscordField(stateText.empty() ? AppInfo::NAME : stateText);
+
+                activity["details"] = details;
+                activity["state"] = state;
+
+                if (snap.playing) {
+                    double rate = snap.speed > 0.01 ? snap.speed : 1.0;
+                    double elapsedSinceSample =
+                            std::max(0.0, std::chrono::duration<double>(Clock::now() - snap.sampledAt).count());
+                    double currentPos = std::max(0.0, snap.position + elapsedSinceSample * rate);
+                    std::int64_t nowEpoch = currentEpochSeconds();
+                    std::int64_t startEpoch = nowEpoch - (std::int64_t) std::llround(currentPos / rate);
+                    nlohmann::json timestamps;
+                    timestamps["start"] = startEpoch;
+                    if (snap.duration > 0.5) {
+                        std::int64_t totalReal = (std::int64_t) std::llround(snap.duration / rate);
+                        std::int64_t endEpoch = startEpoch + std::max<std::int64_t>(1, totalReal);
+                        if (endEpoch > nowEpoch) {
+                            timestamps["end"] = endEpoch;
+                        }
+                    }
+                    activity["timestamps"] = std::move(timestamps);
+                }
+
+                std::string coverUrl = normalizeCoverUrl(snap.cover);
+                std::string albumText = fitDiscordField(snap.album.empty() ? AppInfo::NAME : snap.album);
+                nlohmann::json assets;
+                if (!coverUrl.empty()) {
+                    assets["large_image"] = coverUrl;
+                    assets["large_text"] = albumText;
+                    assets["small_image"] = APP_ICON_KEY;
+                    assets["small_text"] = snap.playing ? AppInfo::NAME : "已暂停";
+                } else {
+                    assets["large_image"] = APP_ICON_KEY;
+                    assets["large_text"] = albumText;
+                    if (!snap.playing) {
+                        assets["small_image"] = APP_ICON_KEY;
+                        assets["small_text"] = "已暂停";
+                    }
+                }
+                activity["assets"] = std::move(assets);
+
+                if (withButton) {
+                    nlohmann::json button;
+                    button["label"] = AppInfo::NAME;
+                    button["url"] = APP_REPO_URL;
+                    activity["buttons"] = nlohmann::json::array({std::move(button)});
+                }
+
+                args["activity"] = std::move(activity);
+            }
+
+            nlohmann::json payload;
+            payload["cmd"] = "SET_ACTIVITY";
+            payload["args"] = std::move(args);
+            payload["nonce"] = "b-music-" + std::to_string(nonceSeq);
+            return payload.dump();
+        }
+
+        std::string buildClearFrame(std::uint64_t nonceSeq) {
+            nlohmann::json payload;
+            payload["cmd"] = "SET_ACTIVITY";
+            payload["args"] = {{"pid", currentPid()}, {"activity", nullptr}};
+            payload["nonce"] = "b-music-clear-" + std::to_string(nonceSeq);
+            return payload.dump();
+        }
+
+        void workerLoop() {
+            IpcPipe pipe;
+            bool handshakeOk = false;
+            std::uint64_t sentDesiredVersion = 0;
+            std::uint64_t sentConfigVersion = 0;
+            std::uint64_t nonceSeq = 1;
+            Clock::time_point lastSendAt{};
+            Clock::time_point nextConnectAt{};
+
+            auto disconnect = [&](bool clearFirst) {
+                if (pipe.isOpen() && handshakeOk && clearFirst) {
+                    pipe.sendFrame(OP_FRAME, buildClearFrame(nonceSeq++));
+                }
+                pipe.close();
+                handshakeOk = false;
+            };
+
+            while (true) {
+                bool isStopping = false;
+                bool isEnabled = false;
+                DisplayMode wantDisplay = DisplayMode::Song;
+                bool wantShowPaused = true;
+                bool wantShowButton = true;
+                TrackSnapshot snap;
+                std::uint64_t curDesiredVer = 0;
+                std::uint64_t curConfigVer = 0;
+                Clock::time_point changedAt{};
+
+                {
+                    std::lock_guard<std::mutex> guard(stateLock);
+                    isStopping = stopping;
+                    isEnabled = rpcEnabled;
+                    wantDisplay = rpcDisplay;
+                    wantShowPaused = rpcShowPaused;
+                    wantShowButton = rpcShowButton;
+                    snap = desired;
+                    curDesiredVer = desiredVersion;
+                    curConfigVer = configVersion;
+                    changedAt = desiredChangedAt;
+                }
+
+                if (isStopping) {
+                    disconnect(true);
+                    break;
+                }
+
+                if (!isEnabled) {
+                    disconnect(true);
+                    setStatus(Status::Disabled);
+                    std::unique_lock<std::mutex> lock(stateLock);
+                    wake.wait(lock, [&] { return stopping || rpcEnabled; });
+                    continue;
+                }
+
+                if (!pipe.isOpen()) {
+                    Clock::time_point now = Clock::now();
+                    if (now < nextConnectAt) {
+                        std::unique_lock<std::mutex> lock(stateLock);
+                        wake.wait_until(lock, nextConnectAt, [&] { return stopping || !rpcEnabled; });
+                        continue;
+                    }
+                    setStatus(Status::Waiting);
+                    if (!pipe.connect()) {
+                        nextConnectAt = Clock::now() + RETRY_INTERVAL;
+                        continue;
+                    }
+                    nlohmann::json hs = {{"v", 1}, {"client_id", APP_ID}};
+                    if (!pipe.sendFrame(OP_HANDSHAKE, hs.dump())) {
+                        pipe.close();
+                        nextConnectAt = Clock::now() + RETRY_INTERVAL;
+                        continue;
+                    }
+
+                    Clock::time_point hsDeadline = Clock::now() + HANDSHAKE_TIMEOUT;
+                    std::string userLabel;
+                    bool gotReady = false;
+                    while (Clock::now() < hsDeadline) {
+                        {
+                            std::lock_guard<std::mutex> guard(stateLock);
+                            if (stopping || !rpcEnabled) {
+                                break;
+                            }
+                        }
+                        std::uint32_t op = 0;
+                        std::string body;
+                        auto state = pipe.tryReadFrame(op, body);
+                        if (state == IpcPipe::ReadState::Broken) {
+                            break;
+                        }
+                        if (state == IpcPipe::ReadState::None) {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                            continue;
+                        }
+                        if (op == OP_CLOSE) {
+                            break;
+                        }
+                        if (op == OP_PING) {
+                            pipe.sendFrame(OP_PONG, body);
+                            continue;
+                        }
+                        if (op == OP_FRAME) {
+                            auto doc = nlohmann::json::parse(body, nullptr, false);
+                            if (Json::text(doc, "evt") == "READY") {
+                                if (doc.is_object() && doc.contains("data") && doc["data"].is_object() &&
+                                    doc["data"].contains("user") && doc["data"]["user"].is_object()) {
+                                    const auto& user = doc["data"]["user"];
+                                    userLabel = Json::text(user, "global_name");
+                                    if (userLabel.empty()) {
+                                        userLabel = Json::text(user, "username");
+                                    }
+                                }
+                                gotReady = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (!gotReady) {
+                        pipe.close();
+                        setStatus(Status::Waiting);
+                        nextConnectAt = Clock::now() + RETRY_INTERVAL;
+                        continue;
+                    }
+
+                    handshakeOk = true;
+                    sentDesiredVersion = 0;
+                    sentConfigVersion = 0;
+                    lastSendAt = {};
+                    setStatus(Status::Connected, std::move(userLabel));
+                }
+
+                bool broken = false;
+                while (true) {
+                    std::uint32_t op = 0;
+                    std::string body;
+                    auto state = pipe.tryReadFrame(op, body);
+                    if (state == IpcPipe::ReadState::None) {
+                        break;
+                    }
+                    if (state == IpcPipe::ReadState::Broken || op == OP_CLOSE) {
+                        broken = true;
+                        break;
+                    }
+                    if (op == OP_PING) {
+                        if (!pipe.sendFrame(OP_PONG, body)) {
+                            broken = true;
+                            break;
+                        }
+                    }
+                }
+                if (broken) {
+                    disconnect(false);
+                    setStatus(Status::Waiting);
+                    nextConnectAt = Clock::now() + RETRY_INTERVAL;
+                    continue;
+                }
+
+                bool needsSend = (sentDesiredVersion != curDesiredVer) || (sentConfigVersion != curConfigVer);
+                if (needsSend) {
+                    Clock::time_point now = Clock::now();
+                    Clock::time_point earliest = now;
+                    if (lastSendAt.time_since_epoch().count() != 0) {
+                        earliest = std::max(earliest, lastSendAt + MIN_UPDATE_INTERVAL);
+                    }
+                    if (sentDesiredVersion != 0 && changedAt.time_since_epoch().count() != 0) {
+                        earliest = std::max(earliest, changedAt + DEBOUNCE_DELAY);
+                    }
+                    if (now < earliest) {
+                        std::unique_lock<std::mutex> lock(stateLock);
+                        wake.wait_until(lock, earliest, [&] { return stopping || !rpcEnabled; });
+                        continue;
+                    }
+                    std::string frame =
+                            buildActivityFrame(snap, wantDisplay, wantShowPaused, wantShowButton, nonceSeq++);
+                    if (!pipe.sendFrame(OP_FRAME, frame)) {
+                        disconnect(false);
+                        setStatus(Status::Waiting);
+                        nextConnectAt = Clock::now() + RETRY_INTERVAL;
+                        continue;
+                    }
+                    sentDesiredVersion = curDesiredVer;
+                    sentConfigVersion = curConfigVer;
+                    lastSendAt = Clock::now();
+                }
+
+                std::unique_lock<std::mutex> lock(stateLock);
+                wake.wait_for(lock, std::chrono::milliseconds(500), [&] {
+                    return stopping || !rpcEnabled || desiredVersion != sentDesiredVersion ||
+                            configVersion != sentConfigVersion;
+                });
+            }
+        }
+    }
+
+    void start() {
+        std::lock_guard<std::mutex> guard(stateLock);
+        if (running) {
+            return;
+        }
+        const auto& cfg = Config::data();
+        rpcEnabled = Json::boolean(cfg, KEY_ENABLED, false);
+        rpcDisplay = parseDisplayMode(Json::text(cfg, KEY_DISPLAY, "song"));
+        rpcShowPaused = Json::boolean(cfg, KEY_SHOW_PAUSED, true);
+        rpcShowButton = Json::boolean(cfg, KEY_SHOW_BUTTON, true);
+        currentStatus = rpcEnabled ? Status::Waiting : Status::Disabled;
+        connectedUser.clear();
+        stopping = false;
+        running = true;
+        desired = {};
+        desiredVersion = 1;
+        configVersion = 1;
+        desiredChangedAt = {};
+        pollHasPrev = false;
+        pollHasSong = false;
+        worker = std::thread(workerLoop);
+    }
+
+    void poll() {
+        if (!running) {
+            return;
+        }
+        const MusicSearch::Song* song = Player::current();
+        Player::State pState = Player::state();
+
+        if (song != nullptr && pState == Player::State::Loading) {
+            return;
+        }
+
+        bool hasSong = song != nullptr;
+        bool playing = hasSong && pState == Player::State::Playing;
+        std::int64_t songId = hasSong ? song->id : 0;
+        std::string title = hasSong ? song->name : std::string();
+        std::string artists = hasSong ? song->artists : std::string();
+        std::string album = hasSong ? song->album : std::string();
+        std::string cover = hasSong ? song->cover : std::string();
+        double pos = hasSong ? std::max(0.0, Player::position()) : 0.0;
+        double dur = hasSong ? Player::duration() : 0.0;
+        if (hasSong && dur <= 0.5 && song->durationMs > 0) {
+            dur = (double) song->durationMs / 1000.0;
+        }
+        double speed = hasSong ? Player::speed() : 1.0;
+        std::uint64_t seeks = Player::seeks();
+
+        Clock::time_point now = Clock::now();
+        bool trackChanged = !pollHasPrev || hasSong != pollHasSong || songId != pollSongId || title != pollTitle ||
+                artists != pollArtists || album != pollAlbum || cover != pollCover;
+        bool stateChanged = !pollHasPrev || playing != pollPlaying;
+        bool metaChanged = std::fabs(dur - pollDuration) > 1.0 || std::fabs(speed - pollSpeed) > 1e-4;
+        bool seekChanged = !pollHasPrev || seeks != pollSeeks;
+        bool drifted = false;
+        if (pollHasPrev && playing && pollPlaying) {
+            double elapsed = std::chrono::duration<double>(now - pollSyncedAt).count();
+            double expected = pollSyncedPos + elapsed * (pollSpeed > 0.01 ? pollSpeed : 1.0);
+            if (std::fabs(pos - expected) > DRIFT_THRESHOLD_SECONDS) {
+                drifted = true;
+            }
+        }
+
+        if (!trackChanged && !stateChanged && !metaChanged && !seekChanged && !drifted) {
+            return;
+        }
+
+        pollHasPrev = true;
+        pollHasSong = hasSong;
+        pollSongId = songId;
+        pollTitle = title;
+        pollArtists = artists;
+        pollAlbum = album;
+        pollCover = cover;
+        pollPlaying = playing;
+        pollDuration = dur;
+        pollSpeed = speed;
+        pollSeeks = seeks;
+        pollSyncedPos = pos;
+        pollSyncedAt = now;
+
+        {
+            std::lock_guard<std::mutex> guard(stateLock);
+            desired.hasSong = hasSong;
+            desired.songId = songId;
+            desired.title = std::move(title);
+            desired.artists = std::move(artists);
+            desired.album = std::move(album);
+            desired.cover = std::move(cover);
+            desired.playing = playing;
+            desired.position = pos;
+            desired.duration = dur;
+            desired.speed = speed;
+            desired.sampledAt = now;
+            desiredVersion++;
+            desiredChangedAt = now;
+        }
+        wake.notify_all();
+    }
+
+    void stop() {
+        std::thread toJoin;
+        {
+            std::lock_guard<std::mutex> guard(stateLock);
+            if (!running) {
+                return;
+            }
+            stopping = true;
+            running = false;
+            toJoin = std::move(worker);
+        }
+        wake.notify_all();
+        if (toJoin.joinable()) {
+            toJoin.join();
+        }
+    }
+
+    bool enabled() {
+        std::lock_guard<std::mutex> guard(stateLock);
+        return rpcEnabled;
+    }
+
+    void setEnabled(bool on) {
+        {
+            std::lock_guard<std::mutex> guard(stateLock);
+            if (rpcEnabled == on) {
+                return;
+            }
+            rpcEnabled = on;
+            configVersion++;
+        }
+        Config::data()[KEY_ENABLED] = on;
+        Config::save();
+        wake.notify_all();
+    }
+
+    DisplayMode displayMode() {
+        std::lock_guard<std::mutex> guard(stateLock);
+        return rpcDisplay;
+    }
+
+    void setDisplayMode(DisplayMode mode) {
+        {
+            std::lock_guard<std::mutex> guard(stateLock);
+            if (rpcDisplay == mode) {
+                return;
+            }
+            rpcDisplay = mode;
+            configVersion++;
+        }
+        Config::data()[KEY_DISPLAY] = displayModeKey(mode);
+        Config::save();
+        wake.notify_all();
+    }
+
+    bool showWhenPaused() {
+        std::lock_guard<std::mutex> guard(stateLock);
+        return rpcShowPaused;
+    }
+
+    void setShowWhenPaused(bool on) {
+        {
+            std::lock_guard<std::mutex> guard(stateLock);
+            if (rpcShowPaused == on) {
+                return;
+            }
+            rpcShowPaused = on;
+            configVersion++;
+        }
+        Config::data()[KEY_SHOW_PAUSED] = on;
+        Config::save();
+        wake.notify_all();
+    }
+
+    bool showButton() {
+        std::lock_guard<std::mutex> guard(stateLock);
+        return rpcShowButton;
+    }
+
+    void setShowButton(bool on) {
+        {
+            std::lock_guard<std::mutex> guard(stateLock);
+            if (rpcShowButton == on) {
+                return;
+            }
+            rpcShowButton = on;
+            configVersion++;
+        }
+        Config::data()[KEY_SHOW_BUTTON] = on;
+        Config::save();
+        wake.notify_all();
+    }
+
+    Status status() {
+        std::lock_guard<std::mutex> guard(stateLock);
+        return currentStatus;
+    }
+
+    std::string statusText() {
+        std::lock_guard<std::mutex> guard(stateLock);
+        switch (currentStatus) {
+            case Status::Disabled: return "未启用";
+            case Status::Waiting: return "等待 Discord 客户端";
+            case Status::Connected: return connectedUser.empty() ? "已连接" : ("已连接 · " + connectedUser);
+        }
+        return {};
+    }
+}
