@@ -3,6 +3,7 @@
 #include "app/music/Lyrics.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -10,6 +11,31 @@
 #include <vector>
 
 namespace TaskbarLyrics {
+
+    class PlaybackClock {
+        double position = 0;
+        std::int64_t song = 0;
+        std::uint64_t seeks = 0;
+        bool running = false;
+
+    public:
+        double sample(double actual, double elapsed, double speed, std::int64_t id, std::uint64_t serial, bool playing) {
+            double next = actual;
+            if (playing && running && id == song && serial == seeks && elapsed > 0 && elapsed < 0.15) {
+                double predicted = position + elapsed * speed * 1000;
+                if (std::abs(actual - predicted) < 150 * std::max(1.0, speed)) {
+                    // Smooth the audio callback steps without running ahead through a stall.
+                    double corrected = std::lerp(predicted, actual, 1 - std::exp(-8 * elapsed));
+                    next = std::max(position, std::min(corrected, actual + 80 * speed));
+                }
+            }
+            position = next;
+            song = id;
+            seeks = serial;
+            running = playing;
+            return position;
+        }
+    };
 
     struct Cue {
         const Lyrics::Line* line = nullptr;

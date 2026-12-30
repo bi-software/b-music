@@ -63,15 +63,17 @@ namespace TaskbarLyrics {
             std::array<std::string, 2> text;
             int start = 0;
             int previewStart = -1;
-            int scroll[2] = {};
-            int highlight = -1;
+            float scroll[2] = {};
+            float highlight = -1;
             bool timed = false;
             bool operator==(const Rows&) const = default;
         };
 
         Timeline timeline;
+        PlaybackClock playback;
         Rows outgoing;
         constexpr float SCROLL_SECONDS = 0.35f;
+        constexpr float FEATHER_EM = 1.2f;
         constexpr uint32_t DARK_INK = 0xFF171717;
         constexpr uint32_t LIGHT_INK = 0xFFFFFFFF;
         float turn = 1.0f;
@@ -169,6 +171,7 @@ namespace TaskbarLyrics {
                 ShowWindow(window, SW_HIDE);
             }
             moving = false;
+            playback = {};
             reveal = {};
             hoverWidth = 0;
             pressed = -1;
@@ -205,13 +208,21 @@ namespace TaskbarLyrics {
             });
         }
 
-        float wordEdge(const Lyrics::Line& line, double ms, float size) {
+        float wordEdge(const Cue& cue, double ms, float size) {
+            const auto& line = *cue.line;
             float edge = 0;
-            for (const auto& word : line.words) {
+            for (size_t i = 0; i < line.words.size(); ++i) {
+                const auto& word = line.words[i];
                 if (ms < word.start) {
                     break;
                 }
-                float done = word.duration > 0 ? std::min(1.0f, (float) (ms - word.start) / word.duration) : 1.0f;
+                bool hasNext = i + 1 < line.words.size();
+                double untilNext = (hasNext ? line.words[i + 1].start : (double) line.start + cue.span) - word.start;
+                double duration = word.duration;
+                if (duration <= 0 || (hasNext && untilNext > duration && untilNext - duration <= 200)) {
+                    duration = untilNext;
+                }
+                float done = duration > 0 ? (float) std::min(1.0, (ms - word.start) / duration) : 1.0f;
                 edge += UiFont::width(word.text, UiFont::MEDIUM, size) * done;
             }
             return edge;
@@ -315,7 +326,8 @@ namespace TaskbarLyrics {
             int family = hover && i == 0 ? UiFont::BOLD : UiFont::MEDIUM;
             float row = l.height / 2;
             float base = UiFont::lineBaseline(y, row, family, size);
-            float start = x - rows.scroll[i] / l.scale;
+            float start = x - rows.scroll[i];
+            UiFont::setSlide(-rows.scroll[i]);
             if (i == 0 && emphasis < 1) {
                 UiRender::pivotX = x * l.scale;
                 UiRender::pivotY = (y + row / 2) * l.scale;
@@ -323,8 +335,9 @@ namespace TaskbarLyrics {
             }
             if (i == 0 && rows.highlight >= 0) {
                 UiFont::Mask mask;
-                mask.edge = start + rows.highlight / l.scale;
-                mask.feather = 2;
+                // UiFont samples the mask at glyph vertices. Span a full glyph to avoid flat spots.
+                mask.feather = size * FEATHER_EM;
+                mask.edge = start + rows.highlight - mask.feather * 0.5f;
                 mask.dim = 0;
                 mask.dimColor = muted;
                 UiFont::drawOnBaselineMasked(rows.text[i], start, base, ink, family, size, mask);
@@ -334,6 +347,7 @@ namespace TaskbarLyrics {
                 auto text = UiFont::fitEnd(rows.text[i], family, size, l.width - x - 4);
                 UiFont::drawOnBaseline(text, start, base, ink, family, size);
             }
+            UiFont::setSlide(0);
             UiRender::scaleFactor = 1;
             UiRender::pivotX = UiRender::pivotY = 0;
             UiRender::alphaMul = 1;
@@ -393,27 +407,31 @@ namespace TaskbarLyrics {
                     continue;
                 }
                 float size = i == 0 ? l.font : l.secondary;
-                float overflow = std::max(0.0f, UiFont::width(text, UiFont::MEDIUM, size) - room);
+                float width = UiFont::width(text, UiFont::MEDIUM, size);
+                float overflow = std::max(0.0f, width - room);
                 float offset = overflow * std::clamp((p - 0.12f) / 0.76f, 0.0f, 1.0f);
-                if (i == 0 && !line.words.empty()) {
-                    float edge = wordEdge(line, ms, size);
-                    rows.highlight = (int) std::lround(edge * l.scale);
+                if (i == 0 && !line.words.empty() && width > 0) {
+                    float edge = wordEdge(cue, ms, size);
+                    rows.highlight = std::clamp(edge / width, 0.0f, 1.0f) * (width + size * FEATHER_EM);
                     offset = std::clamp(edge - room * 0.55f, 0.0f, overflow);
                 }
-                rows.scroll[i] = (int) std::lround(offset * l.scale);
+                rows.scroll[i] = offset;
                 moving |= playing && ms >= line.start && p < 1 && (overflow > 0 || rows.highlight >= 0) &&
                         reveal.value < 1;
             }
             return rows;
         }
 
-        bool draw(const MusicSearch::Song& song, float dt) {
+        bool draw(const MusicSearch::Song& song, float elapsed) {
             const RECT& slot = placement.slot;
             int w = slot.right - slot.left, h = slot.bottom - slot.top;
             Layout l(w, h, placement.dpi);
             LyricCanvas canvas(w, h, l.scale);
-            double ms = Player::position() * 1000.0;
+            float dt = std::min(0.032f, elapsed);
             bool playing = Player::state() == Player::State::Playing;
+            bool advancing = playing && !Player::waiting();
+            double ms = playback.sample(Player::position() * 1000.0, elapsed, Player::speed(), song.id,
+                                        Player::seeks(), advancing);
             play.step(playing ? 0.0f : 1.0f, dt);
             auto cover = Covers::texture(song.cover, (int) std::ceil(l.side * l.scale));
             Frame f = {};
@@ -432,7 +450,7 @@ namespace TaskbarLyrics {
                 cue = timeline.at(song.id, Lyrics::revision(), Lyrics::lines(), ms);
             }
             moving = false;
-            f.rows = cue.line ? lyrics(cue, l, ms, playing && !Player::waiting()) : f.info;
+            f.rows = cue.line ? lyrics(cue, l, ms, advancing) : f.info;
             bool sameSong = previous.song == song.id && (song.id != 0 || previous.info.text == f.info.text);
             if (!cue.line && sameSong && previous.rows.timed) {
                 f.rows = previous.rows;
@@ -514,7 +532,7 @@ namespace TaskbarLyrics {
         if (now - lastFrame < 7ms) {
             return;
         }
-        float dt = std::min(0.032f, std::chrono::duration<float>(now - lastFrame).count());
+        float elapsed = std::chrono::duration<float>(now - lastFrame).count();
         lastFrame = now;
         const auto* song = Player::current();
         if (!song || Player::state() == Player::State::Idle || !UiGL::loaded()) {
@@ -526,7 +544,7 @@ namespace TaskbarLyrics {
             hide();
             return;
         }
-        if (!ensureWindow() || !draw(*song, dt)) {
+        if (!ensureWindow() || !draw(*song, elapsed)) {
             hide();
             return;
         }
