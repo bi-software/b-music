@@ -653,7 +653,7 @@ namespace DiscordRpc {
             payload["cmd"] = "SET_ACTIVITY";
             payload["args"] = std::move(args);
             payload["nonce"] = nonce;
-            return payload.dump();
+            return payload.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
         }
 
         std::string buildClearFrame(std::uint64_t nonceSeq) {
