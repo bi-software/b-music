@@ -1,5 +1,6 @@
 #include "ui/imgui/screens/shell/ImGuiApp.h"
 #include "ui/imgui/screens/lyrics/DesktopLyrics.h"
+#include "ui/imgui/screens/lyrics/TaskbarLyrics.h"
 #include "ui/imgui/screens/lyrics/LyricFonts.h"
 #include "ui/imgui/screens/lyrics/LyricsPage.h"
 #include "ui/imgui/screens/lyrics/LyricsExport.h"
@@ -310,7 +311,7 @@ namespace {
     }
 
     bool needsLyricsFrame() {
-        return DesktopLyrics::busy() || LyricsExport::running();
+        return DesktopLyrics::busy() || TaskbarLyrics::busy() || LyricsExport::running();
     }
 
     void idleUntil(std::chrono::steady_clock::time_point started, double frameMs) {
@@ -787,6 +788,7 @@ namespace ImGuiApp {
             ThemeShaders::frame();
             ThemeEffects::frame();
             DesktopLyrics::frame(dpiScale);
+            TaskbarLyrics::frame();
             bool claimed = routeLyricsPointer(lyricsCursor);
             bool restoreCursor = lyricsCursor && !claimed && restoreMainPointer(window.hwnd);
             lyricsCursor = claimed;
@@ -894,7 +896,11 @@ namespace ImGuiApp {
             beginPlatformFrame(lyricsCursor);
             ImGui::NewFrame();
             Services::poll();
+            if (TaskbarLyrics::enabled()) {
+                Covers::poll();
+            }
             DesktopLyrics::frame(dpiScale);
+            TaskbarLyrics::frame();
             bool claimed = routeLyricsPointer(lyricsCursor);
             if (!claimed && !lyricsCursor) {
                 ImGui::SetMouseCursor(cursor);
@@ -963,12 +969,11 @@ namespace ImGuiApp {
                     releaseMemory();
                 }
                 refreshTaskbar();
-                bool exporting = LyricsExport::running();
-                if (exporting ||
-                    (DesktopLyrics::enabled() && (DesktopLyrics::busy() || sinceMs(lastOverlay) >= IDLE_FRAME_MS))) {
+                bool overlay = DesktopLyrics::enabled() || TaskbarLyrics::enabled();
+                if (needsLyricsFrame() || (overlay && sinceMs(lastOverlay) >= IDLE_FRAME_MS)) {
                     lastOverlay = started;
                     lightFrame();
-                    if (exporting || DesktopLyrics::busy()) {
+                    if (needsLyricsFrame()) {
                         holdUntil(started, frameMs);
                         continue;
                     }
@@ -1038,6 +1043,7 @@ namespace ImGuiApp {
 
         LyricsExport::shutdown();
         PopupMenu::shutdown();
+        TaskbarLyrics::shutdown();
         DesktopLyrics::shutdown();
         UiImages::shutdown();
         Covers::shutdown();

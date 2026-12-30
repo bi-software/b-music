@@ -16,7 +16,7 @@
 #endif
 #include <windows.h>
 
-#include "imgui_impl_opengl3.h"
+#include "ui/imgui/screens/lyrics/LyricSurface.h"
 #include "ui/imgui/gl/UiGL.h"
 #endif
 
@@ -1727,23 +1727,11 @@ namespace DesktopLyrics {
     }
 
     namespace {
-        constexpr GLenum FRAMEBUFFER_BINDING = 0x8CA6;
-        constexpr GLenum SCISSOR_TEST = 0x0C11;
-        constexpr GLenum BGRA = 0x80E1;
         constexpr const wchar_t* CLASS_NAME = L"BMusicDesktopLyrics";
 
         HWND window = nullptr;
         HWND host = nullptr;
-        HDC memory = nullptr;
-        HBITMAP bitmap = nullptr;
-        HGDIOBJ oldBitmap = nullptr;
-        void* bits = nullptr;
-        int surfaceW = 0;
-        int surfaceH = 0;
-        GLuint texture = 0;
-        GLuint framebuffer = 0;
-        int targetW = 0;
-        int targetH = 0;
+        LyricSurface surface;
         std::vector<unsigned char> pixels;
         std::vector<unsigned char> lastFrame;
         ImDrawList* shadowList = nullptr;
@@ -2000,63 +1988,6 @@ namespace DesktopLyrics {
             return window != nullptr;
         }
 
-        bool ensureSurface(int w, int h) {
-            if (bitmap != nullptr && surfaceW == w && surfaceH == h) {
-                return true;
-            }
-            if (memory == nullptr) {
-                memory = CreateCompatibleDC(nullptr);
-            }
-            if (bitmap != nullptr) {
-                SelectObject(memory, oldBitmap);
-                DeleteObject(bitmap);
-                bitmap = nullptr;
-            }
-            BITMAPINFO info = {};
-            info.bmiHeader.biSize = sizeof(info.bmiHeader);
-            info.bmiHeader.biWidth = w;
-            info.bmiHeader.biHeight = -h;
-            info.bmiHeader.biPlanes = 1;
-            info.bmiHeader.biBitCount = 32;
-            info.bmiHeader.biCompression = BI_RGB;
-            bitmap = CreateDIBSection(memory, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-            if (bitmap == nullptr) {
-                return false;
-            }
-            oldBitmap = SelectObject(memory, bitmap);
-            surfaceW = w;
-            surfaceH = h;
-            lastFrame.clear();
-            return true;
-        }
-
-        bool ensureTarget(int w, int h) {
-            if (framebuffer != 0 && targetW == w && targetH == h) {
-                return true;
-            }
-            if (texture == 0) {
-                UiGL::GenTextures(1, &texture);
-            }
-            if (framebuffer == 0) {
-                UiGL::GenFramebuffers(1, &framebuffer);
-            }
-            GLint bound = 0;
-            UiGL::GetIntegerv(UGL_TEXTURE_BINDING_2D, &bound);
-            UiGL::BindTexture(UGL_TEXTURE_2D, texture);
-            UiGL::TexParameteri(UGL_TEXTURE_2D, UGL_TEXTURE_MIN_FILTER, UGL_LINEAR);
-            UiGL::TexImage2D(UGL_TEXTURE_2D, 0, UGL_RGBA8, w, h, 0, UGL_RGBA, UGL_UNSIGNED_BYTE, nullptr);
-            UiGL::BindTexture(UGL_TEXTURE_2D, (GLuint) bound);
-            GLint previousTarget = 0;
-            UiGL::GetIntegerv(FRAMEBUFFER_BINDING, &previousTarget);
-            UiGL::BindFramebuffer(UGL_FRAMEBUFFER, framebuffer);
-            UiGL::FramebufferTexture2D(UGL_FRAMEBUFFER, UGL_COLOR_ATTACHMENT0, UGL_TEXTURE_2D, texture, 0);
-            bool complete = UiGL::CheckFramebufferStatus(UGL_FRAMEBUFFER) == UGL_FRAMEBUFFER_COMPLETE;
-            UiGL::BindFramebuffer(UGL_FRAMEBUFFER, (GLuint) previousTarget);
-            targetW = w;
-            targetH = h;
-            return complete;
-        }
-
         bool coveredByFullscreen() {
             HWND front = GetForegroundWindow();
             if (front == nullptr || front == window || front == GetShellWindow() || front == GetDesktopWindow()) {
@@ -2106,33 +2037,6 @@ namespace DesktopLyrics {
             lockShown = 0.0f;
             inside = 0.0f;
             timed = false;
-        }
-
-        bool renderPass(ImDrawList* list, int w, int h, std::vector<unsigned char>& out) {
-            ImDrawData data;
-            data.Valid = true;
-            data.DisplayPos = ImVec2(0.0f, 0.0f);
-            data.DisplaySize = ImVec2((float) w, (float) h);
-            data.FramebufferScale = ImVec2(1.0f, 1.0f);
-            ImFontAtlas* atlas = ImGui::GetIO().Fonts;
-            data.Textures = atlas != nullptr ? &atlas->TexList : &ImGui::GetPlatformIO().Textures;
-            data.AddDrawList(list);
-            GLint previousTarget = 0;
-            GLint viewport[4] = {0, 0, 0, 0};
-            UiGL::GetIntegerv(FRAMEBUFFER_BINDING, &previousTarget);
-            UiGL::GetIntegerv(UGL_VIEWPORT, viewport);
-            UiGL::BindFramebuffer(UGL_FRAMEBUFFER, framebuffer);
-            UiGL::Viewport(0, 0, w, h);
-            UiGL::Disable(SCISSOR_TEST);
-            UiGL::ClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-            UiGL::Clear(UGL_COLOR_BUFFER_BIT);
-            ImGui_ImplOpenGL3_RenderDrawData(&data);
-            out.resize((size_t) w * (size_t) h * 4);
-            UiGL::PixelStorei(UGL_PACK_ALIGNMENT, 4);
-            UiGL::ReadPixels(0, 0, w, h, BGRA, UGL_UNSIGNED_BYTE, out.data());
-            UiGL::BindFramebuffer(UGL_FRAMEBUFFER, (GLuint) previousTarget);
-            UiGL::Viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-            return true;
         }
 
         void loadCoverage(const std::vector<unsigned char>& source, int w, int h) {
@@ -2244,7 +2148,7 @@ namespace DesktopLyrics {
             for (int y = 0; y < h; y++) {
                 fadeRows[(size_t) y] = fadeAt(((float) y + 0.5f) / activeScale);
             }
-            unsigned char* out = (unsigned char*) bits;
+            unsigned char* out = surface.pixels();
             size_t stride = (size_t) w * 4;
             for (int y = 0; y < h; y++) {
                 const unsigned char* src = pixels.data() + (size_t) (h - 1 - y) * stride;
@@ -2302,11 +2206,11 @@ namespace DesktopLyrics {
 
         void present(int w, int h) {
             bool withChrome = chromeShown();
-            renderPass(shadowList, w, h, shadowPixels);
-            renderPass(contentList, w, h, pixels);
+            surface.render(shadowList, shadowPixels);
+            surface.render(contentList, pixels);
             if (withChrome) {
-                renderPass(chromeList, w, h, chromePixels);
-                renderPass(chromeShadowList, w, h, chromeShadowPixels);
+                surface.render(chromeList, chromePixels);
+                surface.render(chromeShadowList, chromeShadowPixels);
             } else {
                 chromePixels.assign((size_t) w * (size_t) h * 4, 0);
                 chromeShadowPixels.assign((size_t) w * (size_t) h * 4, 0);
@@ -2330,13 +2234,7 @@ namespace DesktopLyrics {
                 return;
             }
             compose(w, h, withChrome);
-            POINT position = {windowX, windowY};
-            SIZE size = {w, h};
-            POINT source = {0, 0};
-            BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-            HDC screen = GetDC(nullptr);
-            UpdateLayeredWindow(window, screen, &position, &size, memory, &source, 0, &blend, ULW_ALPHA);
-            ReleaseDC(nullptr, screen);
+            surface.present(window, windowX, windowY);
             if (!visible) {
                 ShowWindow(window, SW_SHOWNOACTIVATE);
                 SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -2346,15 +2244,8 @@ namespace DesktopLyrics {
 
         enum Layer { LAYER_SHADOW, LAYER_TEXT, LAYER_CHROME, LAYER_CHROME_SHADOW };
 
-        void paintList(ImDrawList*& list, int layer, int w, int h, float width, float height, double ms) {
-            if (list == nullptr) {
-                list = IM_NEW(ImDrawList)(ImGui::GetDrawListSharedData());
-            }
-            list->_ResetForNewFrame();
-            list->Flags = ImDrawListFlags_AntiAliasedLines | ImDrawListFlags_AntiAliasedLinesUseTex |
-                    ImDrawListFlags_AntiAliasedFill | ImDrawListFlags_AllowVtxOffset;
-            list->PushClipRect(ImVec2(0.0f, 0.0f), ImVec2((float) w, (float) h));
-            list->PushTexture(ImGui::GetIO().Fonts->TexRef);
+        void paintList(ImDrawList*& list, int layer, float width, float height, double ms) {
+            surface.prepare(list);
             UiRender::reset();
             UiRender::uiScale = activeScale / (float) UiRender::guiScale();
             silhouette = layer == LAYER_SHADOW || layer == LAYER_CHROME_SHADOW;
@@ -2453,7 +2344,7 @@ namespace DesktopLyrics {
             windowW = w;
             windowH = h;
         }
-        if (!ensureWindow() || !ensureSurface(w, h) || !ensureTarget(w, h)) {
+        if (!ensureWindow() || !surface.resize(w, h)) {
             return;
         }
         double seconds = std::chrono::duration<double>(now.time_since_epoch()).count();
@@ -2483,41 +2374,19 @@ namespace DesktopLyrics {
             colorDirty = false;
             settled = false;
         }
-        ImGuiIO& io = ImGui::GetIO();
-        ImVec2 savedSize = io.DisplaySize;
-        ImVec2 savedFramebuffer = io.DisplayFramebufferScale;
-        float savedUi = UiRender::uiScale;
-        float savedAlpha = UiRender::alphaMul;
-        float savedX = UiRender::offsetX;
-        float savedY = UiRender::offsetY;
-        float savedFactor = UiRender::scaleFactor;
-        float savedPivotX = UiRender::pivotX;
-        float savedPivotY = UiRender::pivotY;
-        io.DisplaySize = ImVec2((float) w, (float) h);
-        io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
-        UiRender::reset();
-        UiRender::uiScale = activeScale / (float) UiRender::guiScale();
-        double ms = Player::position() * 1000.0;
-        UiFont::setFlat(true);
-        update(ms, dt);
-        layoutButtons(width);
-        updateButtons(dt);
-        paintList(shadowList, LAYER_SHADOW, w, h, width, height, ms);
-        paintList(contentList, LAYER_TEXT, w, h, width, height, ms);
-        if (chromeShown()) {
-            paintList(chromeList, LAYER_CHROME, w, h, width, height, ms);
-            paintList(chromeShadowList, LAYER_CHROME_SHADOW, w, h, width, height, ms);
+        {
+            LyricCanvas canvas(w, h, activeScale);
+            double ms = Player::position() * 1000.0;
+            update(ms, dt);
+            layoutButtons(width);
+            updateButtons(dt);
+            paintList(shadowList, LAYER_SHADOW, width, height, ms);
+            paintList(contentList, LAYER_TEXT, width, height, ms);
+            if (chromeShown()) {
+                paintList(chromeList, LAYER_CHROME, width, height, ms);
+                paintList(chromeShadowList, LAYER_CHROME_SHADOW, width, height, ms);
+            }
         }
-        UiFont::setFlat(false);
-        io.DisplaySize = savedSize;
-        io.DisplayFramebufferScale = savedFramebuffer;
-        UiRender::uiScale = savedUi;
-        UiRender::alphaMul = savedAlpha;
-        UiRender::offsetX = savedX;
-        UiRender::offsetY = savedY;
-        UiRender::scaleFactor = savedFactor;
-        UiRender::pivotX = savedPivotX;
-        UiRender::pivotY = savedPivotY;
 
         present(w, h);
         bool overUnlock = locked() && pointerIn && actionAt(pointerX, pointerY) == LOCK;
@@ -2530,23 +2399,7 @@ namespace DesktopLyrics {
             DestroyWindow(window);
             window = nullptr;
         }
-        if (bitmap != nullptr) {
-            SelectObject(memory, oldBitmap);
-            DeleteObject(bitmap);
-            bitmap = nullptr;
-        }
-        if (memory != nullptr) {
-            DeleteDC(memory);
-            memory = nullptr;
-        }
-        if (framebuffer != 0) {
-            UiGL::DeleteFramebuffers(1, &framebuffer);
-            framebuffer = 0;
-        }
-        if (texture != 0) {
-            UiGL::DeleteTextures(1, &texture);
-            texture = 0;
-        }
+        surface.release();
         if (shadowList != nullptr) {
             IM_DELETE(shadowList);
             shadowList = nullptr;

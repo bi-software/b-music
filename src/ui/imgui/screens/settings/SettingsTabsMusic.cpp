@@ -12,6 +12,7 @@
 #include "ui/imgui/panel/UiTheme.h"
 #include "ui/imgui/panel/UiWidgets.h"
 #include "ui/imgui/screens/lyrics/DesktopLyrics.h"
+#include "ui/imgui/screens/lyrics/TaskbarLyrics.h"
 #include "ui/imgui/screens/lyrics/LyricsAppearance.h"
 #include "ui/imgui/screens/lyrics/LyricsView.h"
 #include "ui/imgui/screens/shell/FileDialog.h"
@@ -545,6 +546,15 @@ namespace SettingsScreen::detail {
                                      "全屏 隐藏 桌面歌词 fullscreen hide"),
                      };
                  }},
+#if defined(_WIN32)
+                {"desktop.taskbar", "任务栏歌词",
+                 [] {
+                     return std::vector<Row>{
+                             Row::toggle("settings#taskbarLyrics", "显示任务栏歌词", TaskbarLyrics::enabled,
+                                         TaskbarLyrics::setEnabled, "任务栏 歌词 Windows taskbar lyrics"),
+                     };
+                 }},
+#endif
                 {"desktop.layout", "排版",
                  [] {
                      return std::vector<Row>{
