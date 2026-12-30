@@ -8,6 +8,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace b_music_base_ncm::unblock {
 
@@ -15,6 +16,7 @@ enum class UnblockSource : std::uint8_t {
   Kuwo = 0,
   GdStudio = 1,
   Toubiec = 2,
+  Bodian = 3,
 };
 
 enum class GdStudioNode : std::uint8_t { Auto, Org, Xyz, MusicApi };
@@ -24,6 +26,27 @@ struct KuwoCandidate {
   std::string rid;
   std::int64_t duration_ms = -1;
 };
+
+struct BodianCandidate {
+  std::int64_t id = 0;
+  std::string name;
+  std::string artist;
+  std::int64_t duration_ms = 0;
+};
+
+int bodian_match_rank(const MusicDetail &song,
+                      const BodianCandidate &candidate);
+Result<std::vector<BodianCandidate>> bodian_lookup(HttpClient &http,
+                                                   std::string_view keyword);
+Result<std::vector<std::string>> bodian_suggest(HttpClient &http,
+                                                std::string_view keyword);
+Result<std::vector<BodianCandidate>> bodian_search(HttpClient &http,
+                                                   const MusicDetail &song);
+Result<PlayUrlInfo> bodian_track(HttpClient &http,
+                                 const BodianCandidate &candidate,
+                                 std::string_view level = "standard");
+Result<PlayUrlInfo> bodian_match(HttpClient &http, const MusicDetail &song,
+                                 std::string_view level = "standard");
 
 std::string kuwo_build_track_url(std::string_view rid,
                                  std::string_view format = "mp3");

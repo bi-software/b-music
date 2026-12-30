@@ -92,7 +92,7 @@ namespace MusicRows {
 
         float vipSpace(const MusicSearch::Song& song, bool missing, float room) {
             if (!song.vip || missing || song.id <= 0 || song.name.empty() || !song.file.empty() ||
-                permanentlyExempt(song)) {
+                permanentlyExempt(song) || Player::copyrightMissing(song)) {
                 return 0.0f;
             }
             float space = TAG_GAP + CROWN_WIDTH;
@@ -247,8 +247,8 @@ namespace MusicRows {
         if (!song) {
             return {};
         }
-        bool missing = Player::copyrightMissing(*song);
-        return {missing, missing && !SongRights::unblock()};
+        bool locked = Player::copyrightLocked(*song);
+        return {locked, locked};
     }
 
     constexpr const char* COPYRIGHT_SUFFIX = " (无版权)";

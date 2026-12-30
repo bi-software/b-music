@@ -306,7 +306,7 @@ namespace SettingsScreen::detail {
                  [] {
                      return std::vector<Row>{
                              Row::customSelect(
-                                     SOURCES_ID, "自定义其他音源", "音源 优先级 排序 酷我 Kuwo GDStudio Toubiec source",
+                                     SOURCES_ID, "自定义其他音源", "音源 优先级 排序 波点 Bodian 酷我 Kuwo GDStudio Toubiec source",
                                      [](float y, bool blocked, float w) {
                                          select(SOURCES_ID, std::make_shared<SourceChoice>(), y, blocked, w);
                                      },

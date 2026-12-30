@@ -1101,12 +1101,7 @@ namespace Player {
                 session->buffering() || session->ended()) {
                 return;
             }
-            auto [missing, checking] = SongRights::status(list[at]);
-            if (checking) {
-                return;
-            }
-            std::string message = missing ? "该歌曲无版权，已切换至" : "已切换至";
-            Notices::add(Notices::Kind::Info, message + pendingSource + "源", 3000);
+            Notices::add(Notices::Kind::Info, "已切换至" + pendingSource + "源", 3000);
             pendingSource.clear();
         }
 
