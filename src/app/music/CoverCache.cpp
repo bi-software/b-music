@@ -235,7 +235,7 @@ namespace CoverCache {
     }
 
     std::string canonical(const std::string& source) {
-        return address(source, "param=800y800");
+        return address(source, "imageView&thumbnail=800y800&type=jpg");
     }
 
     std::shared_ptr<const Image> load(const std::string& source, std::stop_token stop, int pixels, int tall) {
