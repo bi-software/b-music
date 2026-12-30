@@ -35,6 +35,7 @@
 #include "ui/imgui/screens/shell/Covers.h"
 #include "ui/imgui/screens/shell/MainWindow.h"
 #include "ui/imgui/screens/shell/Page.h"
+#include "ui/imgui/screens/shell/PopupMenu.h"
 #include "ui/imgui/screens/shell/SvgIcon.h"
 #include "ui/imgui/theme/ThemeStyle.h"
 
@@ -1016,8 +1017,8 @@ namespace MiniPlayer {
 
         void drawCoverMode(const MusicSearch::Song* song, float w, float h, float radius, bool blocked) {
             drawBigArtwork(song, w, h, radius);
-            bool hold =
-                    progressDragging || volume.open || volume.dragging || NewUi::popupOpen || !NewUi::menuOwner.empty();
+            bool hold = progressDragging || volume.open || volume.dragging || NewUi::popupOpen ||
+                    !NewUi::menuOwner.empty() || PopupMenu::active();
             bool over = (!blocked && NewUi::hit(0.0f, 0.0f, w, h)) || hold || song == nullptr;
             float reveal = UiState::motion("mini#coverHover", over ? 1.0f : 0.0f, 15.0f);
             bool claimOverlay = over || reveal > 0.05f;
@@ -1070,12 +1071,8 @@ namespace MiniPlayer {
             }
             UiRender::outline(0.0f, 0.0f, w, h, radius, white(0.16f));
 
-            if (song != nullptr && !blocked && menusFit() && NewUi::hit(0.0f, 0.0f, w, h) &&
-                !hitsControl(NewUi::mouseX, NewUi::mouseY) && NewUi::rightClick) {
+            if (!blocked && NewUi::rightClick && rightClick(NewUi::mouseX, NewUi::mouseY)) {
                 NewUi::rightClick = false;
-                volume.close();
-                NewUi::closeMenu();
-                MusicMenus::song(*song, 0, NewUi::mouseX, NewUi::mouseY);
             }
 
             if (!blocked && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
@@ -1249,6 +1246,22 @@ namespace MiniPlayer {
         return true;
     }
 
+    bool rightClick(float x, float y) {
+        if (!on || compact() || mode != Mode::Cover || moving() || progressDragging || NewUi::popupOpen ||
+            !UiOverlays::isEmpty()) {
+            return false;
+        }
+        const MusicSearch::Song* song = Player::current();
+        if (song == nullptr || !menusFit() || x < 0.0f || x >= WIDTH || y < 0.0f || y >= COVER_H ||
+            hitsControl(x, y)) {
+            return false;
+        }
+        volume.close();
+        NewUi::closeMenu();
+        MusicMenus::song(*song, 0, x, y);
+        return true;
+    }
+
     void draw(float w, float h, float radius) {
         controls.clear();
         const MusicSearch::Song* song = Player::current();
@@ -1294,7 +1307,7 @@ namespace MiniPlayer {
             ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
             MainWindow::togglePlayback();
         }
-        if (UiOverlays::isEmpty() && NewUi::takeEscape()) {
+        if (UiOverlays::isEmpty() && !PopupMenu::active() && NewUi::takeEscape()) {
             if (compact()) {
                 MiniBar::collapse();
             } else if (volume.open) {
