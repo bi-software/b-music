@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <iterator>
+#include <string>
 #include <vector>
 
 namespace TaskbarLyrics {

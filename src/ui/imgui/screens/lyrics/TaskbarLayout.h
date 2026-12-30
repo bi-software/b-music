@@ -17,6 +17,11 @@ namespace TaskbarLayout {
         RECT slot = {};
         UINT dpi = 96;
         bool light = false;
+
+        bool operator==(const Placement& other) const {
+            return bar == other.bar && dpi == other.dpi && light == other.light &&
+                    EqualRect(&bounds, &other.bounds) && EqualRect(&slot, &other.slot);
+        }
     };
 
     inline RECT leftSlot(RECT bar, std::vector<RECT> occupied, UINT dpi) {
@@ -44,6 +49,8 @@ namespace TaskbarLayout {
     }
 
     Placement query();
+    bool current(const Placement& placement);
+    bool contains(HWND bar, POINT point, HWND overlay = nullptr);
     bool visible(const Placement& placement);
 }
 #endif

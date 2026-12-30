@@ -9,6 +9,16 @@ namespace TaskbarLayout {
     namespace {
         using Microsoft::WRL::ComPtr;
 
+        struct ComScope {
+            HRESULT result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+
+            ~ComScope() {
+                if (SUCCEEDED(result)) {
+                    CoUninitialize();
+                }
+            }
+        };
+
         std::vector<RECT> buttons(HWND bar) {
             ComPtr<IUIAutomation> automation;
             ComPtr<IUIAutomationElement> root;
@@ -62,12 +72,11 @@ namespace TaskbarLayout {
         }
         result.bar = bar;
         result.dpi = GetDpiForWindow(bar);
-        if (!result.dpi || FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
+        ComScope com;
+        if (!result.dpi || (FAILED(com.result) && com.result != RPC_E_CHANGED_MODE)) {
             return {};
         }
-        auto occupied = buttons(bar);
-        CoUninitialize();
-        result.slot = leftSlot(result.bounds, std::move(occupied), result.dpi);
+        result.slot = leftSlot(result.bounds, buttons(bar), result.dpi);
         DWORD light = 0;
         DWORD size = sizeof(light);
         RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
@@ -76,10 +85,19 @@ namespace TaskbarLayout {
         return result;
     }
 
+    bool current(const Placement& placement) {
+        RECT bounds = {};
+        return IsWindowVisible(placement.bar) && GetWindowRect(placement.bar, &bounds) &&
+                EqualRect(&placement.bounds, &bounds);
+    }
+
+    bool contains(HWND bar, POINT point, HWND overlay) {
+        HWND root = GetAncestor(WindowFromPoint(point), GA_ROOT);
+        return root && (root == bar || root == overlay);
+    }
+
     bool visible(const Placement& placement) {
-        RECT current = {};
-        if (IsRectEmpty(&placement.slot) || !IsWindowVisible(placement.bar) ||
-            !GetWindowRect(placement.bar, &current) || !EqualRect(&placement.bounds, &current)) {
+        if (IsRectEmpty(&placement.slot)) {
             return false;
         }
         const RECT& slot = placement.slot;
@@ -92,7 +110,7 @@ namespace TaskbarLayout {
             return false;
         }
         // The last pixel stays transparent even when the playback controls are interactive.
-        return GetAncestor(WindowFromPoint(edge), GA_ROOT) == placement.bar;
+        return contains(placement.bar, edge);
     }
 }
 #endif

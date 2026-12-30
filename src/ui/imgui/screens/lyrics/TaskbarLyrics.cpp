@@ -32,6 +32,12 @@ namespace TaskbarLyrics {
         AsyncTasks tasks;
         TaskbarLayout::Placement placement;
         Clock::time_point nextQuery, lastFrame;
+        constexpr auto QUERY_INTERVAL = 1500ms;
+        constexpr auto STABLE_INTERVAL = 6s;
+        constexpr int STABLE_COUNT = 3;
+        int unchanged = 0;
+        bool layoutDirty = true;
+        bool restoreOrder = false;
         bool querying = false;
         bool moving = false;
         int enabledState = -1;
@@ -123,7 +129,7 @@ namespace TaskbarLyrics {
                     if (GetCapture() == hwnd) {
                         ReleaseCapture();
                     }
-                    if (action >= 0 && action == hit(point)) {
+                    if (action >= 0 && action == hit(point) && TaskbarLayout::contains(placement.bar, point, hwnd)) {
                         if (action == 0) {
                             Player::previous();
                         } else if (action == 1) {
@@ -168,24 +174,34 @@ namespace TaskbarLyrics {
             pressed = -1;
         }
 
-        void refreshLayout(Clock::time_point now) {
-            tasks.poll();
-            if (querying || now < nextQuery) {
+        void applyLayout(const TaskbarLayout::Placement& result) {
+            querying = false;
+            // A shell change during the query invalidates its snapshot.
+            if (layoutDirty) {
                 return;
             }
+            unchanged = result.bar && result == placement ? std::min(unchanged + 1, STABLE_COUNT) : 0;
+            placement = result;
+            restoreOrder = true;
+            nextQuery = Clock::now() + (unchanged == STABLE_COUNT ? STABLE_INTERVAL : QUERY_INTERVAL);
+        }
+
+        void refreshLayout(Clock::time_point now) {
+            tasks.poll();
+            if (placement.bar && !TaskbarLayout::current(placement)) {
+                placement = {};
+                invalidateLayout();
+            }
+            if (querying || (!layoutDirty && now < nextQuery)) {
+                return;
+            }
+            layoutDirty = false;
             querying = true;
-            nextQuery = now + 1500ms;
             tasks.run([](std::stop_token) {
                 auto result = TaskbarLayout::query();
-                return [result] {
-                    placement = result;
-                    querying = false;
-                };
+                return [result] { applyLayout(result); };
             }, [](const std::string&) {
-                return [] {
-                    placement = {};
-                    querying = false;
-                };
+                return [] { applyLayout({}); };
             });
         }
 
@@ -222,14 +238,15 @@ namespace TaskbarLyrics {
         int updateInput(const Layout& l, float dt, float normal, float expanded) {
             const RECT& slot = placement.slot;
             POINT mouse = {};
-            GetCursorPos(&mouse);
+            bool located = GetCursorPos(&mouse);
             lastMouse = mouse;
             float x = (mouse.x - slot.left) / l.scale;
-            bool inside = PtInRect(&slot, mouse) && x < std::max(normal, hoverWidth);
+            bool inside = located && PtInRect(&slot, mouse) && x < std::max(normal, hoverWidth) &&
+                    TaskbarLayout::contains(placement.bar, mouse, window);
             hoverWidth = inside || pressed >= 0 ? std::max({hoverWidth, normal, expanded}) : 0;
             reveal.step(hoverWidth > 0 ? 1.0f : 0.0f, dt);
             for (int i = 0; i < 3; ++i) {
-                if (reveal.value < 0.85f) {
+                if (reveal.value < 0.85f || (!inside && pressed < 0)) {
                     buttons[i] = {};
                     continue;
                 }
@@ -238,7 +255,7 @@ namespace TaskbarLyrics {
                 LONG size = std::lround(l.side * l.scale);
                 buttons[i] = {left, top, left + size, top + size};
             }
-            int over = hit(mouse);
+            int over = inside ? hit(mouse) : -1;
             LONG_PTR style = GetWindowLongPtrW(window, GWL_EXSTYLE);
             bool through = over < 0 && pressed < 0;
             if (through != ((style & WS_EX_TRANSPARENT) != 0)) {
@@ -469,8 +486,14 @@ namespace TaskbarLyrics {
         Config::save();
         if (!on) {
             hide();
+            placement = {};
         }
-        nextQuery = {};
+        invalidateLayout();
+    }
+
+    void invalidateLayout() {
+        layoutDirty = true;
+        unchanged = 0;
     }
 
     bool busy() {
@@ -509,8 +532,9 @@ namespace TaskbarLyrics {
         }
         static HWND lastFront = nullptr;
         HWND front = GetForegroundWindow();
-        if (!IsWindowVisible(window) || front != lastFront) {
+        if (restoreOrder || !IsWindowVisible(window) || front != lastFront) {
             lastFront = front;
+            restoreOrder = false;
             SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }

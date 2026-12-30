@@ -1,9 +1,9 @@
 #include "ui/imgui/screens/shell/ImGuiApp.h"
 #include "ui/imgui/screens/lyrics/DesktopLyrics.h"
-#include "ui/imgui/screens/lyrics/TaskbarLyrics.h"
 #include "ui/imgui/screens/lyrics/LyricFonts.h"
-#include "ui/imgui/screens/lyrics/LyricsPage.h"
 #include "ui/imgui/screens/lyrics/LyricsExport.h"
+#include "ui/imgui/screens/lyrics/LyricsPage.h"
+#include "ui/imgui/screens/lyrics/TaskbarLyrics.h"
 #include "ui/imgui/screens/shell/Appearance.h"
 #include "ui/imgui/screens/shell/Background.h"
 #include "ui/imgui/screens/shell/BorderlessWindow.h"
@@ -600,6 +600,9 @@ namespace ImGuiApp {
             }
             if (taskbarCreated != 0 && msg == taskbarCreated) {
                 trayShown = false;
+                TaskbarLyrics::invalidateLayout();
+            } else if (msg == WM_DISPLAYCHANGE || msg == WM_SETTINGCHANGE || msg == WM_THEMECHANGED) {
+                TaskbarLyrics::invalidateLayout();
             }
             if (TaskbarControls::message(msg, wParam, lParam)) {
                 result = 0;

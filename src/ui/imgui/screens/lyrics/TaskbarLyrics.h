@@ -5,6 +5,7 @@ namespace TaskbarLyrics {
 
     bool enabled();
     void setEnabled(bool on);
+    void invalidateLayout();
     bool busy();
     void frame();
     void shutdown();
