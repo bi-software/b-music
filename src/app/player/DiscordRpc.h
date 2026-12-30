@@ -5,7 +5,7 @@
 namespace DiscordRpc {
 
     enum class DisplayMode { Song, Artist, App };
-    enum class Status { Disabled, Waiting, Connected };
+    enum class Status { Disabled, MissingApplicationId, InvalidApplicationId, Waiting, Connected };
 
     void start();
     void poll();
@@ -13,6 +13,11 @@ namespace DiscordRpc {
 
     bool enabled();
     void setEnabled(bool on);
+
+    bool useCustomApplication();
+    void setUseCustomApplication(bool custom);
+    std::string customApplicationId();
+    bool setCustomApplicationId(const std::string& id);
 
     DisplayMode displayMode();
     void setDisplayMode(DisplayMode mode);

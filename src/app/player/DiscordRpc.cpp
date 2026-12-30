@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -30,6 +31,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -38,11 +40,13 @@ namespace DiscordRpc {
     namespace {
         using Clock = std::chrono::steady_clock;
 
-        constexpr const char* APP_ID = "1586733346099040431";
+        constexpr std::string_view BUILTIN_APP_ID = "1586733346099040431";
         constexpr const char* APP_ICON_KEY = "logo";
         constexpr const char* APP_REPO_URL = "https://github.com/bi-software/b-music";
 
         constexpr const char* KEY_ENABLED = "discordRpcEnabled";
+        constexpr const char* KEY_USE_CUSTOM_APP = "discordRpcUseCustomApplication";
+        constexpr const char* KEY_CUSTOM_APP_ID = "discordRpcCustomApplicationId";
         constexpr const char* KEY_DISPLAY = "discordRpcDisplay";
         constexpr const char* KEY_SHOW_PAUSED = "discordRpcShowPaused";
         constexpr const char* KEY_SHOW_BUTTON = "discordRpcShowButton";
@@ -81,6 +85,8 @@ namespace DiscordRpc {
         bool stopping = false;
 
         bool rpcEnabled = false;
+        bool rpcUseCustomApp = false;
+        std::string rpcCustomAppId;
         DisplayMode rpcDisplay = DisplayMode::Song;
         bool rpcShowPaused = true;
         bool rpcShowButton = true;
@@ -106,6 +112,20 @@ namespace DiscordRpc {
         std::uint64_t pollSeeks = 0;
         double pollSyncedPos = 0.0;
         Clock::time_point pollSyncedAt{};
+
+        bool validApplicationId(std::string_view id) {
+            if (id.empty() || id.front() == '0') {
+                return false;
+            }
+            std::uint64_t value;
+            const char* end = id.data() + id.size();
+            auto result = std::from_chars(id.data(), end, value);
+            return result.ec == std::errc{} && result.ptr == end;
+        }
+
+        std::string_view applicationIdLocked() {
+            return rpcUseCustomApp ? std::string_view(rpcCustomAppId) : BUILTIN_APP_ID;
+        }
 
         DisplayMode parseDisplayMode(const std::string& value) {
             if (value == "artist") {
@@ -602,6 +622,12 @@ namespace DiscordRpc {
             std::uint64_t nonceSeq = 1;
             Clock::time_point lastSendAt{};
             Clock::time_point nextConnectAt{};
+            bool isEnabled = false;
+            std::string appId;
+
+            auto connectionChanged = [&] {
+                return stopping || isEnabled != rpcEnabled || appId != applicationIdLocked();
+            };
 
             auto disconnect = [&](bool clearFirst) {
                 if (pipe.isOpen() && handshakeOk && clearFirst) {
@@ -612,8 +638,7 @@ namespace DiscordRpc {
             };
 
             while (true) {
-                bool isStopping = false;
-                bool isEnabled = false;
+                bool reconnect = false;
                 DisplayMode wantDisplay = DisplayMode::Song;
                 bool wantShowPaused = true;
                 bool wantShowButton = true;
@@ -624,8 +649,14 @@ namespace DiscordRpc {
 
                 {
                     std::lock_guard<std::mutex> guard(stateLock);
-                    isStopping = stopping;
-                    isEnabled = rpcEnabled;
+                    if (stopping) {
+                        break;
+                    }
+                    if (connectionChanged()) {
+                        isEnabled = rpcEnabled;
+                        appId = applicationIdLocked();
+                        reconnect = true;
+                    }
                     wantDisplay = rpcDisplay;
                     wantShowPaused = rpcShowPaused;
                     wantShowButton = rpcShowButton;
@@ -635,16 +666,15 @@ namespace DiscordRpc {
                     changedAt = desiredChangedAt;
                 }
 
-                if (isStopping) {
+                if (reconnect) {
                     disconnect(true);
-                    break;
+                    nextConnectAt = {};
                 }
 
-                if (!isEnabled) {
-                    disconnect(true);
-                    setStatus(Status::Disabled);
+                if (!isEnabled || appId.empty()) {
+                    setStatus(isEnabled ? Status::MissingApplicationId : Status::Disabled);
                     std::unique_lock<std::mutex> lock(stateLock);
-                    wake.wait(lock, [&] { return stopping || rpcEnabled; });
+                    wake.wait(lock, connectionChanged);
                     continue;
                 }
 
@@ -652,7 +682,7 @@ namespace DiscordRpc {
                     Clock::time_point now = Clock::now();
                     if (now < nextConnectAt) {
                         std::unique_lock<std::mutex> lock(stateLock);
-                        wake.wait_until(lock, nextConnectAt, [&] { return stopping || !rpcEnabled; });
+                        wake.wait_until(lock, nextConnectAt, connectionChanged);
                         continue;
                     }
                     setStatus(Status::Waiting);
@@ -660,7 +690,7 @@ namespace DiscordRpc {
                         nextConnectAt = Clock::now() + RETRY_INTERVAL;
                         continue;
                     }
-                    nlohmann::json hs = {{"v", 1}, {"client_id", APP_ID}};
+                    nlohmann::json hs = {{"v", 1}, {"client_id", appId}};
                     if (!pipe.sendFrame(OP_HANDSHAKE, hs.dump())) {
                         pipe.close();
                         nextConnectAt = Clock::now() + RETRY_INTERVAL;
@@ -670,10 +700,11 @@ namespace DiscordRpc {
                     Clock::time_point hsDeadline = Clock::now() + HANDSHAKE_TIMEOUT;
                     std::string userLabel;
                     bool gotReady = false;
+                    bool invalidApp = false;
                     while (Clock::now() < hsDeadline) {
                         {
                             std::lock_guard<std::mutex> guard(stateLock);
-                            if (stopping || !rpcEnabled) {
+                            if (connectionChanged()) {
                                 break;
                             }
                         }
@@ -688,6 +719,8 @@ namespace DiscordRpc {
                             continue;
                         }
                         if (op == OP_CLOSE) {
+                            auto doc = nlohmann::json::parse(body, nullptr, false);
+                            invalidApp = Json::integer(doc, "code") == 4000;
                             break;
                         }
                         if (op == OP_PING) {
@@ -713,6 +746,12 @@ namespace DiscordRpc {
 
                     if (!gotReady) {
                         pipe.close();
+                        if (invalidApp) {
+                            setStatus(Status::InvalidApplicationId);
+                            std::unique_lock<std::mutex> lock(stateLock);
+                            wake.wait(lock, connectionChanged);
+                            continue;
+                        }
                         setStatus(Status::Waiting);
                         nextConnectAt = Clock::now() + RETRY_INTERVAL;
                         continue;
@@ -723,6 +762,7 @@ namespace DiscordRpc {
                     sentConfigVersion = 0;
                     lastSendAt = {};
                     setStatus(Status::Connected, std::move(userLabel));
+                    continue;
                 }
 
                 bool broken = false;
@@ -763,7 +803,7 @@ namespace DiscordRpc {
                     }
                     if (now < earliest) {
                         std::unique_lock<std::mutex> lock(stateLock);
-                        wake.wait_until(lock, earliest, [&] { return stopping || !rpcEnabled; });
+                        wake.wait_until(lock, earliest, connectionChanged);
                         continue;
                     }
                     std::string frame =
@@ -781,10 +821,11 @@ namespace DiscordRpc {
 
                 std::unique_lock<std::mutex> lock(stateLock);
                 wake.wait_for(lock, std::chrono::milliseconds(500), [&] {
-                    return stopping || !rpcEnabled || desiredVersion != sentDesiredVersion ||
+                    return connectionChanged() || desiredVersion != sentDesiredVersion ||
                             configVersion != sentConfigVersion;
                 });
             }
+            disconnect(true);
         }
     }
 
@@ -795,6 +836,11 @@ namespace DiscordRpc {
         }
         const auto& cfg = Config::data();
         rpcEnabled = Json::boolean(cfg, KEY_ENABLED, false);
+        rpcUseCustomApp = Json::boolean(cfg, KEY_USE_CUSTOM_APP, false);
+        rpcCustomAppId = Json::text(cfg, KEY_CUSTOM_APP_ID);
+        if (!validApplicationId(rpcCustomAppId)) {
+            rpcCustomAppId.clear();
+        }
         rpcDisplay = parseDisplayMode(Json::text(cfg, KEY_DISPLAY, "song"));
         rpcShowPaused = Json::boolean(cfg, KEY_SHOW_PAUSED, true);
         rpcShowButton = Json::boolean(cfg, KEY_SHOW_BUTTON, true);
@@ -925,6 +971,46 @@ namespace DiscordRpc {
         wake.notify_all();
     }
 
+    bool useCustomApplication() {
+        std::lock_guard<std::mutex> guard(stateLock);
+        return rpcUseCustomApp;
+    }
+
+    void setUseCustomApplication(bool custom) {
+        {
+            std::lock_guard<std::mutex> guard(stateLock);
+            if (rpcUseCustomApp == custom) {
+                return;
+            }
+            rpcUseCustomApp = custom;
+        }
+        Config::data()[KEY_USE_CUSTOM_APP] = custom;
+        Config::save();
+        wake.notify_all();
+    }
+
+    std::string customApplicationId() {
+        std::lock_guard<std::mutex> guard(stateLock);
+        return rpcCustomAppId;
+    }
+
+    bool setCustomApplicationId(const std::string& id) {
+        if (!id.empty() && !validApplicationId(id)) {
+            return false;
+        }
+        {
+            std::lock_guard<std::mutex> guard(stateLock);
+            if (rpcCustomAppId == id) {
+                return true;
+            }
+            rpcCustomAppId = id;
+        }
+        Config::data()[KEY_CUSTOM_APP_ID] = id;
+        Config::save();
+        wake.notify_all();
+        return true;
+    }
+
     DisplayMode displayMode() {
         std::lock_guard<std::mutex> guard(stateLock);
         return rpcDisplay;
@@ -991,6 +1077,8 @@ namespace DiscordRpc {
         std::lock_guard<std::mutex> guard(stateLock);
         switch (currentStatus) {
             case Status::Disabled: return "未启用";
+            case Status::MissingApplicationId: return "请填写 Application ID";
+            case Status::InvalidApplicationId: return "Application ID 无效";
             case Status::Waiting: return "等待 Discord 客户端";
             case Status::Connected: return connectedUser.empty() ? "已连接" : ("已连接 · " + connectedUser);
         }
