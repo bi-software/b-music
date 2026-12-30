@@ -519,7 +519,8 @@ namespace SettingsScreen::detail {
             DiscordRpc::Status st = DiscordRpc::status();
             if (st != DiscordRpc::Status::Disabled) {
                 uint32_t color = st == DiscordRpc::Status::Connected ? UiTheme::success() : UiTheme::textMuted();
-                if (st == DiscordRpc::Status::InvalidApplicationId || st == DiscordRpc::Status::MissingApplicationId) {
+                if (st == DiscordRpc::Status::InvalidApplicationId || st == DiscordRpc::Status::MissingApplicationId ||
+                    st == DiscordRpc::Status::ActivityError) {
                     color = UiTheme::warning();
                 }
                 note(label, DiscordRpc::statusText(), y, color);

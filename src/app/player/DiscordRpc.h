@@ -5,7 +5,7 @@
 namespace DiscordRpc {
 
     enum class DisplayMode { Song, Artist, App };
-    enum class Status { Disabled, MissingApplicationId, InvalidApplicationId, Waiting, Connected };
+    enum class Status { Disabled, MissingApplicationId, InvalidApplicationId, Waiting, Connected, ActivityError };
 
     void start();
     void poll();

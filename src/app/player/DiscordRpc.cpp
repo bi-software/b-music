@@ -62,6 +62,7 @@ namespace DiscordRpc {
         constexpr auto MIN_UPDATE_INTERVAL = std::chrono::milliseconds(1000);
         constexpr auto DEBOUNCE_DELAY = std::chrono::milliseconds(350);
         constexpr auto HANDSHAKE_TIMEOUT = std::chrono::milliseconds(2500);
+        constexpr auto WRITE_TIMEOUT = std::chrono::milliseconds(500);
         constexpr double DRIFT_THRESHOLD_SECONDS = 2.5;
 
         struct TrackSnapshot {
@@ -75,6 +76,7 @@ namespace DiscordRpc {
             double position = 0.0;
             double duration = 0.0;
             double speed = 1.0;
+            std::uint64_t seeks = 0;
             Clock::time_point sampledAt{};
         };
 
@@ -99,19 +101,51 @@ namespace DiscordRpc {
         Clock::time_point desiredChangedAt{};
         std::uint64_t configVersion = 0;
 
-        bool pollHasPrev = false;
-        bool pollHasSong = false;
-        std::int64_t pollSongId = 0;
-        std::string pollTitle;
-        std::string pollArtists;
-        std::string pollAlbum;
-        std::string pollCover;
-        bool pollPlaying = false;
-        double pollDuration = 0.0;
-        double pollSpeed = 1.0;
-        std::uint64_t pollSeeks = 0;
-        double pollSyncedPos = 0.0;
-        Clock::time_point pollSyncedAt{};
+        bool refreshSnapshotLocked() {
+            const auto state = Player::state();
+            const auto* song = state == Player::State::Loading ? nullptr : Player::current();
+            const auto now = Clock::now();
+            if (!song) {
+                if (!desired.hasSong) {
+                    return false;
+                }
+                desired = {};
+            } else {
+                bool playing = state == Player::State::Playing;
+                double pos = std::max(0.0, Player::position());
+                double dur = Player::duration();
+                if (dur <= 0.5 && song->durationMs > 0) {
+                    dur = (double) song->durationMs / 1000.0;
+                }
+                double speed = Player::speed();
+                auto seeks = Player::seeks();
+                double elapsed = std::chrono::duration<double>(now - desired.sampledAt).count();
+                double expected = desired.position + elapsed * desired.speed;
+                bool sameTrack = desired.hasSong && desired.songId == song->id && desired.title == song->name &&
+                        desired.artists == song->artists && desired.album == song->album && desired.cover == song->cover;
+                bool timingChanged = desired.seeks != seeks || std::fabs(dur - desired.duration) > 1.0 ||
+                        std::fabs(speed - desired.speed) > 1e-4 ||
+                        (playing && std::fabs(pos - expected) > DRIFT_THRESHOLD_SECONDS);
+                if (sameTrack && desired.playing == playing && !timingChanged) {
+                    return false;
+                }
+                desired.hasSong = true;
+                desired.songId = song->id;
+                desired.title = song->name;
+                desired.artists = song->artists;
+                desired.album = song->album;
+                desired.cover = song->cover;
+                desired.playing = playing;
+                desired.position = pos;
+                desired.duration = dur;
+                desired.speed = speed;
+                desired.seeks = seeks;
+                desired.sampledAt = now;
+            }
+            desiredVersion++;
+            desiredChangedAt = now;
+            return true;
+        }
 
         bool validApplicationId(std::string_view id) {
             if (id.empty() || id.front() == '0') {
@@ -269,17 +303,23 @@ namespace DiscordRpc {
             bool connect() {
                 close();
 #ifdef _WIN32
-                for (int i = 0; i < 10; i++) {
+                for (int i = 0; i < 10 && running; i++) {
                     std::string path = "\\\\.\\pipe\\discord-ipc-" + std::to_string(i);
-                    HANDLE h = CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0,
-                                           nullptr);
-                    if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY) {
-                        if (WaitNamedPipeA(path.c_str(), 100)) {
-                            h = CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0,
-                                            nullptr);
-                        }
+                    auto openPipe = [&] {
+                        return CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                                           FILE_FLAG_OVERLAPPED, nullptr);
+                    };
+                    HANDLE h = openPipe();
+                    if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY &&
+                        WaitNamedPipeA(path.c_str(), 100)) {
+                        h = openPipe();
                     }
                     if (h != INVALID_HANDLE_VALUE) {
+                        ioEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+                        if (!ioEvent) {
+                            CloseHandle(h);
+                            return false;
+                        }
                         DWORD mode = PIPE_READMODE_BYTE;
                         SetNamedPipeHandleState(h, &mode, nullptr, nullptr);
                         handle = h;
@@ -329,11 +369,10 @@ namespace DiscordRpc {
                             setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
                             int flags = fcntl(sock, F_GETFL, 0);
-                            if (flags >= 0) {
-                                fcntl(sock, F_SETFL, flags | O_NONBLOCK);
+                            if (flags >= 0 && fcntl(sock, F_SETFL, flags | O_NONBLOCK) == 0) {
+                                fd = sock;
+                                return true;
                             }
-                            fd = sock;
-                            return true;
                         }
                         ::close(sock);
                     }
@@ -347,6 +386,8 @@ namespace DiscordRpc {
                 if (handle != INVALID_HANDLE_VALUE) {
                     CloseHandle(handle);
                     handle = INVALID_HANDLE_VALUE;
+                    CloseHandle(ioEvent);
+                    ioEvent = nullptr;
                 }
 #else
                 if (fd >= 0) {
@@ -383,20 +424,6 @@ namespace DiscordRpc {
                 if (available < 8) {
                     return ReadState::None;
                 }
-                std::uint8_t header[8];
-                if (!readExact(header, 8)) {
-                    return ReadState::Broken;
-                }
-                opcode = readLe32(header);
-                std::uint32_t length = readLe32(header + 4);
-                if (length > MAX_FRAME_BYTES) {
-                    return ReadState::Broken;
-                }
-                payload.resize(length);
-                if (length > 0 && !readExact(reinterpret_cast<std::uint8_t*>(payload.data()), length)) {
-                    return ReadState::Broken;
-                }
-                return ReadState::Frame;
 #else
                 pollfd pfd{};
                 pfd.fd = fd;
@@ -411,6 +438,7 @@ namespace DiscordRpc {
                 if ((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 && (pfd.revents & POLLIN) == 0) {
                     return ReadState::Broken;
                 }
+#endif
                 std::uint8_t header[8];
                 if (!readExact(header, 8)) {
                     return ReadState::Broken;
@@ -425,16 +453,46 @@ namespace DiscordRpc {
                     return ReadState::Broken;
                 }
                 return ReadState::Frame;
-#endif
             }
 
         private:
+#ifdef _WIN32
+            bool finishIo(OVERLAPPED& io, BOOL completed, DWORD& count, Clock::time_point deadline) {
+                if (!completed) {
+                    if (GetLastError() != ERROR_IO_PENDING) {
+                        return false;
+                    }
+                    while (running && Clock::now() < deadline) {
+                        DWORD result = WaitForSingleObject(io.hEvent, 25);
+                        if (result == WAIT_OBJECT_0) {
+                            return GetOverlappedResult(handle, &io, &count, FALSE) && count != 0;
+                        }
+                        if (result != WAIT_TIMEOUT) {
+                            break;
+                        }
+                    }
+                    CancelIoEx(handle, &io);
+                    // The kernel may still reference the stack OVERLAPPED and the frame until cancellation completes.
+                    GetOverlappedResult(handle, &io, &count, TRUE);
+                    return false;
+                }
+                return GetOverlappedResult(handle, &io, &count, FALSE) && count != 0;
+            }
+#endif
+
             bool writeAll(const std::uint8_t* data, size_t size) {
                 size_t sent = 0;
+                auto deadline = Clock::now() + WRITE_TIMEOUT;
                 while (sent < size) {
+                    if (Clock::now() >= deadline) {
+                        return false;
+                    }
 #ifdef _WIN32
+                    OVERLAPPED io{};
+                    io.hEvent = ioEvent;
                     DWORD written = 0;
-                    if (!WriteFile(handle, data + sent, (DWORD) (size - sent), &written, nullptr) || written == 0) {
+                    BOOL completed = WriteFile(handle, data + sent, (DWORD) (size - sent), nullptr, &io);
+                    if (!finishIo(io, completed, written, deadline)) {
                         return false;
                     }
                     sent += written;
@@ -451,7 +509,7 @@ namespace DiscordRpc {
                         }
                         if (errno == EAGAIN || errno == EWOULDBLOCK) {
                             pollfd pfd{fd, POLLOUT, 0};
-                            if (::poll(&pfd, 1, 500) <= 0) {
+                            if (!running || (::poll(&pfd, 1, 25) < 0 && errno != EINTR)) {
                                 return false;
                             }
                             continue;
@@ -471,21 +529,15 @@ namespace DiscordRpc {
                 size_t got = 0;
                 Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(1500);
                 while (got < size) {
-#ifdef _WIN32
-                    DWORD avail = 0;
-                    if (!PeekNamedPipe(handle, nullptr, 0, nullptr, &avail, nullptr)) {
+                    if (!running || Clock::now() >= deadline) {
                         return false;
                     }
-                    if (avail == 0) {
-                        if (Clock::now() >= deadline) {
-                            return false;
-                        }
-                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                        continue;
-                    }
-                    DWORD toRead = (DWORD) std::min<size_t>(size - got, avail);
+#ifdef _WIN32
+                    OVERLAPPED io{};
+                    io.hEvent = ioEvent;
                     DWORD readBytes = 0;
-                    if (!ReadFile(handle, data + got, toRead, &readBytes, nullptr) || readBytes == 0) {
+                    BOOL completed = ReadFile(handle, data + got, (DWORD) (size - got), nullptr, &io);
+                    if (!finishIo(io, completed, readBytes, deadline)) {
                         return false;
                     }
                     got += readBytes;
@@ -496,9 +548,6 @@ namespace DiscordRpc {
                             continue;
                         }
                         if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                            if (Clock::now() >= deadline) {
-                                return false;
-                            }
                             pollfd pfd{fd, POLLIN, 0};
                             if (::poll(&pfd, 1, 100) < 0 && errno != EINTR) {
                                 return false;
@@ -518,6 +567,7 @@ namespace DiscordRpc {
 
 #ifdef _WIN32
             HANDLE handle = INVALID_HANDLE_VALUE;
+            HANDLE ioEvent = nullptr;
 #else
             int fd = -1;
 #endif
@@ -530,7 +580,7 @@ namespace DiscordRpc {
         }
 
         std::string buildActivityFrame(const TrackSnapshot& snap, DisplayMode display, bool showPaused, bool withButton,
-                                       std::uint64_t nonceSeq) {
+                                       const std::string& nonce) {
             nlohmann::json args;
             args["pid"] = currentPid();
 
@@ -602,7 +652,7 @@ namespace DiscordRpc {
             nlohmann::json payload;
             payload["cmd"] = "SET_ACTIVITY";
             payload["args"] = std::move(args);
-            payload["nonce"] = "b-music-" + std::to_string(nonceSeq);
+            payload["nonce"] = nonce;
             return payload.dump();
         }
 
@@ -620,6 +670,7 @@ namespace DiscordRpc {
             std::uint64_t sentDesiredVersion = 0;
             std::uint64_t sentConfigVersion = 0;
             std::uint64_t nonceSeq = 1;
+            std::string lastActivityNonce;
             Clock::time_point lastSendAt{};
             Clock::time_point nextConnectAt{};
             bool isEnabled = false;
@@ -635,6 +686,7 @@ namespace DiscordRpc {
                 }
                 pipe.close();
                 handshakeOk = false;
+                lastActivityNonce.clear();
             };
 
             while (true) {
@@ -724,7 +776,9 @@ namespace DiscordRpc {
                             break;
                         }
                         if (op == OP_PING) {
-                            pipe.sendFrame(OP_PONG, body);
+                            if (!pipe.sendFrame(OP_PONG, body)) {
+                                break;
+                            }
                             continue;
                         }
                         if (op == OP_FRAME) {
@@ -766,7 +820,8 @@ namespace DiscordRpc {
                 }
 
                 bool broken = false;
-                while (true) {
+                bool activityError = false;
+                while (running) {
                     std::uint32_t op = 0;
                     std::string body;
                     auto state = pipe.tryReadFrame(op, body);
@@ -777,16 +832,25 @@ namespace DiscordRpc {
                         broken = true;
                         break;
                     }
-                    if (op == OP_PING) {
-                        if (!pipe.sendFrame(OP_PONG, body)) {
-                            broken = true;
+                    if (op == OP_PING && !pipe.sendFrame(OP_PONG, body)) {
+                        broken = true;
+                        break;
+                    }
+                    if (op == OP_FRAME && !lastActivityNonce.empty()) {
+                        auto doc = nlohmann::json::parse(body, nullptr, false);
+                        if (Json::text(doc, "cmd") != "SET_ACTIVITY" || Json::text(doc, "nonce") != lastActivityNonce) {
+                            continue;
+                        }
+                        lastActivityNonce.clear();
+                        if (Json::text(doc, "evt") == "ERROR") {
+                            activityError = true;
                             break;
                         }
                     }
                 }
-                if (broken) {
-                    disconnect(false);
-                    setStatus(Status::Waiting);
+                if (broken || activityError) {
+                    disconnect(activityError);
+                    setStatus(activityError ? Status::ActivityError : Status::Waiting);
                     nextConnectAt = Clock::now() + RETRY_INTERVAL;
                     continue;
                 }
@@ -806,8 +870,15 @@ namespace DiscordRpc {
                         wake.wait_until(lock, earliest, connectionChanged);
                         continue;
                     }
+                    {
+                        std::lock_guard<std::mutex> guard(stateLock);
+                        if (connectionChanged() || desiredVersion != curDesiredVer || configVersion != curConfigVer) {
+                            continue;
+                        }
+                    }
+                    lastActivityNonce = "b-music-" + std::to_string(nonceSeq++);
                     std::string frame =
-                            buildActivityFrame(snap, wantDisplay, wantShowPaused, wantShowButton, nonceSeq++);
+                            buildActivityFrame(snap, wantDisplay, wantShowPaused, wantShowButton, lastActivityNonce);
                     if (!pipe.sendFrame(OP_FRAME, frame)) {
                         disconnect(false);
                         setStatus(Status::Waiting);
@@ -852,85 +923,18 @@ namespace DiscordRpc {
         desiredVersion = 1;
         configVersion = 1;
         desiredChangedAt = {};
-        pollHasPrev = false;
-        pollHasSong = false;
+        if (rpcEnabled) {
+            refreshSnapshotLocked();
+        }
         worker = std::thread(workerLoop);
     }
 
     void poll() {
-        if (!running) {
-            return;
-        }
-        const MusicSearch::Song* song = Player::current();
-        Player::State pState = Player::state();
-
-        if (song != nullptr && pState == Player::State::Loading) {
-            return;
-        }
-
-        bool hasSong = song != nullptr;
-        bool playing = hasSong && pState == Player::State::Playing;
-        std::int64_t songId = hasSong ? song->id : 0;
-        std::string title = hasSong ? song->name : std::string();
-        std::string artists = hasSong ? song->artists : std::string();
-        std::string album = hasSong ? song->album : std::string();
-        std::string cover = hasSong ? song->cover : std::string();
-        double pos = hasSong ? std::max(0.0, Player::position()) : 0.0;
-        double dur = hasSong ? Player::duration() : 0.0;
-        if (hasSong && dur <= 0.5 && song->durationMs > 0) {
-            dur = (double) song->durationMs / 1000.0;
-        }
-        double speed = hasSong ? Player::speed() : 1.0;
-        std::uint64_t seeks = Player::seeks();
-
-        Clock::time_point now = Clock::now();
-        bool trackChanged = !pollHasPrev || hasSong != pollHasSong || songId != pollSongId || title != pollTitle ||
-                artists != pollArtists || album != pollAlbum || cover != pollCover;
-        bool stateChanged = !pollHasPrev || playing != pollPlaying;
-        bool metaChanged = std::fabs(dur - pollDuration) > 1.0 || std::fabs(speed - pollSpeed) > 1e-4;
-        bool seekChanged = !pollHasPrev || seeks != pollSeeks;
-        bool drifted = false;
-        if (pollHasPrev && playing && pollPlaying) {
-            double elapsed = std::chrono::duration<double>(now - pollSyncedAt).count();
-            double expected = pollSyncedPos + elapsed * (pollSpeed > 0.01 ? pollSpeed : 1.0);
-            if (std::fabs(pos - expected) > DRIFT_THRESHOLD_SECONDS) {
-                drifted = true;
-            }
-        }
-
-        if (!trackChanged && !stateChanged && !metaChanged && !seekChanged && !drifted) {
-            return;
-        }
-
-        pollHasPrev = true;
-        pollHasSong = hasSong;
-        pollSongId = songId;
-        pollTitle = title;
-        pollArtists = artists;
-        pollAlbum = album;
-        pollCover = cover;
-        pollPlaying = playing;
-        pollDuration = dur;
-        pollSpeed = speed;
-        pollSeeks = seeks;
-        pollSyncedPos = pos;
-        pollSyncedAt = now;
-
         {
             std::lock_guard<std::mutex> guard(stateLock);
-            desired.hasSong = hasSong;
-            desired.songId = songId;
-            desired.title = std::move(title);
-            desired.artists = std::move(artists);
-            desired.album = std::move(album);
-            desired.cover = std::move(cover);
-            desired.playing = playing;
-            desired.position = pos;
-            desired.duration = dur;
-            desired.speed = speed;
-            desired.sampledAt = now;
-            desiredVersion++;
-            desiredChangedAt = now;
+            if (!running || !rpcEnabled || !refreshSnapshotLocked()) {
+                return;
+            }
         }
         wake.notify_all();
     }
@@ -964,6 +968,10 @@ namespace DiscordRpc {
                 return;
             }
             rpcEnabled = on;
+            desired = {};
+            if (on && running) {
+                refreshSnapshotLocked();
+            }
             configVersion++;
         }
         Config::data()[KEY_ENABLED] = on;
@@ -1079,6 +1087,7 @@ namespace DiscordRpc {
             case Status::Disabled: return "未启用";
             case Status::MissingApplicationId: return "请填写 Application ID";
             case Status::InvalidApplicationId: return "Application ID 无效";
+            case Status::ActivityError: return "状态更新失败，稍后重试";
             case Status::Waiting: return "等待 Discord 客户端";
             case Status::Connected: return connectedUser.empty() ? "已连接" : ("已连接 · " + connectedUser);
         }
