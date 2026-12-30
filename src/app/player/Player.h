@@ -46,6 +46,7 @@ namespace Player {
     unsigned selectionRevision();
     void remove(size_t index);
     void clear();
+    bool willPause();
     bool toggleLocked(bool knownLocked = false);
     void toggle();
     void pause();
@@ -117,6 +118,8 @@ namespace Player {
     LocalHijackMode localHijackMode();
     void setLocalHijackMode(LocalHijackMode value);
     const char* localHijackModeName(LocalHijackMode value);
+    bool playReport();
+    void setPlayReport(bool value);
     bool localHijackReport();
     void setLocalHijackReport(bool value);
     bool hijacked();

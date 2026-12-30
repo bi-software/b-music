@@ -72,6 +72,7 @@ namespace PlayerBar {
         constexpr float OVERFLOW_CELL_RADIUS = 8.0f;
         constexpr float OVERFLOW_EDGE = 8.0f;
         constexpr double OVERFLOW_REOPEN_DELAY = 0.2;
+        constexpr double LONG_PRESS = 0.5;
         constexpr int GLASS_ALPHA = 158;
         constexpr float BAND = 3.0f;
         constexpr float BAND_HOVER = 5.0f;
@@ -116,6 +117,181 @@ namespace PlayerBar {
                 default: return SvgIcon::Shape::Repeat;
             }
         }
+
+        class ModePicker final : public Overlay {
+            static constexpr float CELL = 32.0f;
+            static constexpr float PAD = 4.0f;
+            static constexpr float GAP = 6.0f;
+            static constexpr float HEIGHT = 32.0f;
+            static constexpr float DRAG_THRESHOLD = 6.0f;
+            static constexpr float OFFSET = HIT * 0.5f + GAP;
+
+            long long frame = -1;
+            float cx = 0.0f;
+            float cy = 0.0f;
+            float panelX = 0.0f;
+            float panelW = 0.0f;
+            float scale = 1.0f;
+            int count = 0;
+            double hideAt = 0.0;
+            bool below = false;
+            bool hovered = false;
+            bool dismissed = false;
+            int pressed = -1;
+            float pressX = 0.0f;
+            bool dragging = false;
+            float alpha = 0.0f;
+
+            bool active() const {
+                return pressed >= 0 || ImGui::GetTime() < hideAt;
+            }
+
+            bool overBridge(float y, float height) const {
+                float radius = height * 0.5f;
+                float nearest = std::clamp(cx, panelX + radius, panelX + panelW - radius);
+                float left = std::min(cx - HIT * 0.5f, nearest);
+                float right = std::max(cx + HIT * 0.5f, nearest);
+                float top = below ? cy + HIT * 0.5f : y + radius;
+                return NewUi::rawHit(left, top, right - left, GAP + radius);
+            }
+
+            bool overPanel(float y, float height) const {
+                if (alpha == 0.0f || !NewUi::hit(panelX, y, panelW, height)) {
+                    return false;
+                }
+                float radius = height * 0.5f;
+                float nearest = std::clamp(NewUi::mouseX, panelX + radius, panelX + panelW - radius);
+                return std::hypot(NewUi::mouseX - nearest, NewUi::mouseY - y - radius) <= radius;
+            }
+
+            void choices(float y, float height, bool over) {
+                float cell = CELL * scale;
+                float pad = PAD * scale;
+                float pos = (NewUi::mouseX - panelX - pad) / cell - 0.5f;
+                float last = (float) (count - 1);
+                int slot = (int) std::round(std::clamp(pos, 0.0f, last));
+                if (over && NewUi::press(panelX, y, panelW, height)) {
+                    pressed = slot;
+                    pressX = NewUi::mouseX;
+                }
+                if (over || pressed >= 0) {
+                    UiCursor::hand();
+                    NewUi::rightClick = false;
+                }
+                float slide = (float) Player::mode();
+                if (pressed >= 0) {
+                    float dx = NewUi::mouseX - pressX;
+                    dragging = dragging || std::abs(dx) >= DRAG_THRESHOLD;
+                    slide = dragging ? std::clamp(pressed + dx / cell, 0.0f, last) : (float) pressed;
+                    if (!NewUi::mouseDown) {
+                        auto target = (Player::Mode) std::round(slide);
+                        if (NewUi::pendingRelease && over && target != Player::mode()) {
+                            Player::setMode(target);
+                            UiSound::request(UiSound::TICK);
+                        }
+                        pressed = -1;
+                        dragging = false;
+                        slide = (float) Player::mode();
+                    }
+                }
+                if (dragging) {
+                    UiState::put("lyrics#modeSlide", slide);
+                } else {
+                    slide = UiState::motion("lyrics#modeSlide", slide, 24.0f);
+                }
+                bool selected = pressed >= 0 || (int) Player::mode() < count;
+                if (selected) {
+                    float left = panelX + pad + std::min(slide, last) * cell;
+                    float pill = height - pad * 2.0f;
+                    float top = y + pad;
+                    UiRender::roundRect(left, top, cell, pill, pill * 0.5f, UiRender::color(255, 255, 255, 42));
+                    UiRender::outline(left, top, cell, pill, pill * 0.5f, UiRender::color(255, 255, 255, 52));
+                }
+                int active = selected ? (int) std::round(slide) : -1;
+                for (int i = 0; i < count; i++) {
+                    bool lit = i == active || (over && pressed < 0 && i == slot);
+                    SvgIcon::draw(modeShape((Player::Mode) i), panelX + pad + (i + 0.5f) * cell, y + height * 0.5f,
+                                  ICON_SIZE * scale, UiRender::color(255, 255, 255, lit ? 255 : 190));
+                }
+            }
+
+        public:
+            ModePicker() {
+                UiOverlays::addLayerBefore(this, UiOverlays::sub);
+            }
+
+            void release() override {
+                hideAt = 0.0;
+                pressed = -1;
+                dragging = false;
+                alpha = 0.0f;
+            }
+
+            void anchor(float x, float y, float center, ModeArea area) {
+                int modes = Account::signedIn() ? Player::MODE_COUNT : (int) Player::Mode::Heart;
+                float width = CELL * modes + PAD * 2.0f;
+                bool showBelow = area.belowWidth > 0.0f && y + OFFSET + HEIGHT + PAD <= MainWindow::height();
+                float left = showBelow ? center - area.belowWidth * 0.5f : area.left + GAP;
+                float room = showBelow ? area.belowWidth : area.right - GAP - left;
+                float height = showBelow ? HEIGHT : std::min(HEIGHT, y - OFFSET - area.top - 0.5f);
+                if (room < HEIGHT || height <= 0.0f) {
+                    return;
+                }
+                if (frame != NewUi::frameCounter - 1 || modes != count || showBelow != below ||
+                    std::abs(cx - x) > HIT || std::abs(cy - y) > HIT) {
+                    release();
+                    dismissed = false;
+                }
+                frame = NewUi::frameCounter;
+                cx = x;
+                cy = y;
+                count = modes;
+                below = showBelow;
+                panelW = std::min(room, width * height / HEIGHT);
+                scale = panelW / width;
+                panelX = std::clamp(cx - panelW * 0.5f, left, left + (room - panelW));
+                hovered = NewUi::hit(x - HIT * 0.5f, y - HIT * 0.5f, HIT, HIT);
+                if (!hovered) {
+                    dismissed = false;
+                }
+                if (active() && NewUi::takeEscape()) {
+                    release();
+                    dismissed = true;
+                }
+            }
+
+            void draw() override {
+                if (frame != NewUi::frameCounter || !LyricsPage::isOpen() || !UiOverlays::isEmpty() ||
+                    ImGui::GetIO().AppFocusLost || !ImGui::IsMousePosValid()) {
+                    release();
+                    return;
+                }
+                if (alpha == 0.0f && (!hovered || dismissed || ImGui::IsMouseDown(ImGuiMouseButton_Left))) {
+                    return;
+                }
+                float height = HEIGHT * scale;
+                float y = below ? cy + OFFSET : cy - OFFSET - height;
+                bool over = overPanel(y, height);
+                if (hovered || over || overBridge(y, height)) {
+                    hideAt = ImGui::GetTime() + 0.2;
+                }
+                if (alpha == 0.0f) {
+                    UiState::put("lyrics#modeOpen", 0.0f);
+                    UiState::put("lyrics#modeSlide", (float) Player::mode());
+                }
+                alpha = UiState::motion("lyrics#modeOpen", active() ? 1.0f : 0.0f, 22.0f);
+                if (alpha < 0.01f) {
+                    release();
+                    return;
+                }
+                NewUi::markOverlayUnion(panelX, y, panelW, height);
+                float saved = UiRender::alphaMul;
+                UiRender::alphaMul *= alpha;
+                UiWidgets::glassPanel(panelX, y, panelW, height, height * 0.5f);
+                choices(y, height, over);
+                UiRender::alphaMul = saved;
+            }
+        };
 
         SvgIcon::Shape volumeShape(bool silent) {
             if (silent) {
@@ -461,11 +637,11 @@ namespace PlayerBar {
         }
 
         void drawEqualizerButton(float x, float cy, bool blocked) {
-            bool enabled = EqPresets::library().current.enabled;
+            bool enabled = EqPresets::library().current.enabled || EqualizerDialog::isOpen();
             if (MusicRows::shapeButton("player#eq", (int) SvgIcon::Shape::Equalizer, eqHint(), x, cy, ICON_SIZE,
                                        enabled ? UiTheme::textPrimary() : UiTheme::textMuted(), UiTheme::textPrimary(),
                                        blocked)) {
-                EqualizerDialog::open();
+                EqualizerDialog::open(x + HIT * 0.5f, cy - HIT * 0.5f - 4.0f);
             }
         }
 
@@ -521,6 +697,88 @@ namespace PlayerBar {
         std::vector<Tool> overflowItems;
         RectBox overflowVolumeCell{};
         bool overflowVolumeScrolled = false;
+
+        struct LikeHold {
+            double startedAt = -1.0;
+            std::int64_t songId = 0;
+
+            void reset() {
+                startedAt = -1.0;
+                songId = 0;
+            }
+        };
+
+        LikeHold inlineLikeHold;
+        LikeHold overflowLikeHold;
+
+        void clearCurrentState() {
+            inlineLikeHold.reset();
+            overflowLikeHold.reset();
+            overflowItems.clear();
+            closeOverflow();
+        }
+
+        bool updateLikeHold(LikeHold& hold, std::int64_t songId, bool holding, float& squeeze) {
+            squeeze = 0.0f;
+            if (!holding || songId <= 0) {
+                hold.reset();
+                return false;
+            }
+            double now = ImGui::GetTime();
+            if (hold.startedAt < 0.0 || hold.songId != songId) {
+                hold.startedAt = now;
+                hold.songId = songId;
+            }
+            UiState::keepAnimating();
+            double elapsed = now - hold.startedAt;
+            squeeze = (float) std::clamp(elapsed / LONG_PRESS, 0.0, 1.0);
+            if (elapsed >= LONG_PRESS) {
+                NewUi::cancelClick();
+                hold.reset();
+                return true;
+            }
+            return false;
+        }
+
+        void drawLikeButton(const MusicSearch::Song& song, float x, float cy, bool blocked) {
+            float hitX = x - HIT * 0.5f;
+            float hitY = cy - HIT * 0.5f;
+            bool liked = Library::likes(song.id);
+            std::string likes = Player::likes();
+            bool hovered = !blocked && NewUi::hit(hitX, hitY, HIT, HIT);
+            bool clicked = !blocked && NewUi::click(hitX, hitY, HIT, HIT);
+            bool holding = hovered && NewUi::mouseDown && NewUi::pressedIn(hitX, hitY, HIT, HIT);
+            float squeeze = 0.0f;
+            bool collect = updateLikeHold(inlineLikeHold, song.id, holding, squeeze);
+            float lit = UiState::motion("player#like#hover", hovered ? 1.0f : 0.0f, 20.0f);
+            uint32_t ink = liked ? UiRender::mix(UiTheme::danger(), 0xFFFFFFFFu, 0.12f * lit)
+                                 : UiRender::mix(UiTheme::textFaint(), UiTheme::textPrimary(), lit);
+            uint32_t labelRest = UiTheme::isLight() ? UiTheme::textMuted() : UiTheme::textSecondary();
+            uint32_t label = liked ? ink : UiRender::mix(labelRest, UiTheme::textPrimary(), lit);
+            MusicRows::badgeIcon((int) SvgIcon::Shape::Heart, x, cy, ICON_SIZE * (1.0f - 0.12f * squeeze), ink, liked,
+                                 likes, label);
+            if (hovered) {
+                UiCursor::hand();
+                if (NewUi::menuOwner != "song#collect") {
+                    Page::tooltip(liked ? "取消喜欢，长按收藏到歌单" : "喜欢，长按收藏到歌单", hitX, hitY, HIT, HIT);
+                }
+            }
+            if (collect) {
+                UiSound::request(UiSound::TICK);
+                if (!Account::signedIn()) {
+                    LoginDialog::open();
+                } else {
+                    MusicMenus::collectAbove(song.id, x + HIT * 0.5f, cy - HIT * 0.5f - 4.0f);
+                }
+            } else if (clicked) {
+                UiSound::request(UiSound::TICK);
+                if (!Account::signedIn()) {
+                    LoginDialog::open();
+                } else {
+                    Library::like(song.id, !liked, song.name);
+                }
+            }
+        }
 
         std::string qualityLabel() {
             return Player::level().empty() ? Player::qualityName(Player::quality()) : Player::level();
@@ -655,18 +913,7 @@ namespace PlayerBar {
                     }
                     break;
                 }
-                case Tool::Like: {
-                    bool liked = Library::likes(song.id);
-                    std::string likes = Player::likes();
-                    if (MusicRows::heartButton("player#like", liked, x, cy, ICON_SIZE, blocked, std::string(), likes)) {
-                        if (!Account::signedIn()) {
-                            LoginDialog::open();
-                        } else {
-                            Library::like(song.id, !liked, song.name);
-                        }
-                    }
-                    break;
-                }
+                case Tool::Like: drawLikeButton(song, x, cy, blocked); break;
                 case Tool::Dislike: {
                     if (MusicRows::shapeButton("player#dislike", (int) SvgIcon::Shape::ThumbsDown, "不喜欢这首", x, cy,
                                                ICON_SIZE, UiTheme::textMuted(), UiTheme::textPrimary(), blocked)) {
@@ -688,6 +935,7 @@ namespace PlayerBar {
             void release() override {
                 overflowOpened = false;
                 overflowVolumeScrolled = false;
+                overflowLikeHold.reset();
                 overflowClosedAt = ImGui::GetTime();
             }
 
@@ -736,6 +984,7 @@ namespace PlayerBar {
         bool overflowSubmenuOpen(const std::vector<Tool>& folded) {
             return (containsTool(folded, Tool::Volume) && VolumePopup::isOpen()) ||
                     (containsTool(folded, Tool::Together) && TogetherPanel::isOpen()) ||
+                    (containsTool(folded, Tool::Equalizer) && EqualizerDialog::isOpen()) ||
                     (containsTool(folded, Tool::Quality) && NewUi::menuOwner == QUALITY_MENU) ||
                     (containsTool(folded, Tool::Speed) && NewUi::menuOwner == SPEED_MENU);
         }
@@ -749,7 +998,8 @@ namespace PlayerBar {
                 case Tool::Together: return Together::active() ? "一起听中" : "一起听";
                 case Tool::DesktopLyrics: return DesktopLyrics::enabled() ? "关闭桌面歌词" : "打开桌面歌词";
                 case Tool::Comment: return "评论";
-                case Tool::Like: return Library::likes(song.id) ? "取消喜欢" : "喜欢";
+                case Tool::Like:
+                    return Library::likes(song.id) ? "取消喜欢，长按收藏到歌单" : "喜欢，长按收藏到歌单";
                 case Tool::Dislike: return "不喜欢这首";
             }
             return std::string();
@@ -781,6 +1031,13 @@ namespace PlayerBar {
                 case Tool::Equalizer: id += "eq"; break;
             }
             bool hovered = !blocked && NewUi::hit(cellX, cellY, cellW, cellH);
+            bool clicked = !blocked && NewUi::click(cellX, cellY, cellW, cellH);
+            float squeeze = 0.0f;
+            bool collect = false;
+            if (tool == Tool::Like) {
+                bool holding = hovered && NewUi::mouseDown && NewUi::pressedIn(cellX, cellY, cellW, cellH);
+                collect = updateLikeHold(overflowLikeHold, overflowSong.id, holding, squeeze);
+            }
             float lit = UiState::motion(id + "#hover", hovered ? 1.0f : 0.0f, 20.0f);
             bool active = toolActive(tool);
             if (active) {
@@ -800,7 +1057,8 @@ namespace PlayerBar {
             uint32_t ink = liked ? UiRender::mix(UiTheme::danger(), 0xFFFFFFFFu, 0.12f * lit)
                                  : UiRender::mix(rest, UiTheme::textPrimary(), lit);
             uint32_t label = liked ? ink : UiRender::mix(UiTheme::textSecondary(), UiTheme::textPrimary(), lit);
-            MusicRows::badgeIcon((int) toolShape(tool), cx, cy, ICON_SIZE, ink, liked, badge, label);
+            MusicRows::badgeIcon((int) toolShape(tool), cx, cy, ICON_SIZE * (1.0f - 0.12f * squeeze), ink, liked, badge,
+                                 label);
             if (tool == Tool::Together && Together::room().stage == Together::Stage::Live) {
                 UiRender::circle(cx + ICON_SIZE * 0.55f, cy - ICON_SIZE * 0.55f, 3.0f, UiTheme::textPrimary());
             }
@@ -818,7 +1076,18 @@ namespace PlayerBar {
                     }
                 }
             }
-            if (blocked || !NewUi::click(cellX, cellY, cellW, cellH)) {
+            if (collect) {
+                UiSound::request(UiSound::TICK);
+                std::int64_t songId = overflowSong.id;
+                closeOverflow();
+                if (!Account::signedIn()) {
+                    LoginDialog::open();
+                } else {
+                    MusicMenus::collectAbove(songId, overflowAnchorX + HIT * 0.5f, overflowAnchorBottom + 2.0f);
+                }
+                return;
+            }
+            if (blocked || !clicked) {
                 return;
             }
             UiSound::request(UiSound::TICK);
@@ -826,7 +1095,7 @@ namespace PlayerBar {
                 case Tool::DesktopLyrics: DesktopLyrics::setEnabled(!DesktopLyrics::enabled()); break;
                 case Tool::Equalizer:
                     closeOverflow();
-                    EqualizerDialog::open();
+                    EqualizerDialog::open(overflowAnchorX + HIT * 0.5f, overflowAnchorBottom + 2.0f);
                     break;
                 case Tool::Like:
                     if (!Account::signedIn()) {
@@ -952,14 +1221,20 @@ namespace PlayerBar {
                 }
                 folded = inUserOrder(folded);
             }
+            const MusicSearch::Song* currentSong = &song;
             float firstVisibleX = end;
             if (!visible.empty()) {
-                float x = end - rightExtent(toolBadge(visible.back(), song));
+                float x = end - rightExtent(toolBadge(visible.back(), *currentSong));
                 for (int i = (int) visible.size() - 1; i >= 0; i--) {
-                    drawInlineTool(visible[(size_t) i], song, x, cy, blocked);
+                    drawInlineTool(visible[(size_t) i], *currentSong, x, cy, blocked);
+                    currentSong = Player::current();
+                    if (currentSong == nullptr) {
+                        clearCurrentState();
+                        return;
+                    }
                     firstVisibleX = x;
                     if (i > 0) {
-                        x -= stepFor(toolBadge(visible[(size_t) (i - 1)], song));
+                        x -= stepFor(toolBadge(visible[(size_t) (i - 1)], *currentSong));
                     }
                 }
             }
@@ -977,7 +1252,7 @@ namespace PlayerBar {
             }
             overflowAnchorX = toggleX;
             overflowAnchorBottom = cy - HIT * 0.5f - 6.0f;
-            overflowSong = song;
+            overflowSong = *currentSong;
             overflowItems = folded;
             overflowFrame = NewUi::frameCounter;
             float hitX = toggleX - HIT * 0.5f;
@@ -1182,16 +1457,24 @@ namespace PlayerBar {
         volumeControls(id, right, centerY, VOLUME_W, blocked);
     }
 
-    void controls(const std::string& scope, float cx, float cy, bool blocked, uint32_t rest, uint32_t hover) {
+    void controls(const std::string& scope, float cx, float cy, bool blocked, uint32_t rest, uint32_t hover,
+                  ModeArea modeArea) {
         Player::Mode mode = Player::mode();
         float modeX = cx - STEP * 2.0f;
-        if (Player::temporary()) {
+        bool lyrics = scope == "lyrics" && ImGui::GetIO().MouseSource != ImGuiMouseSource_TouchScreen;
+        bool temporary = Player::temporary();
+        if (lyrics && !blocked && !temporary) {
+            static ModePicker picker;
+            picker.anchor(modeX, cy, cx, modeArea);
+        }
+        if (temporary) {
             SvgIcon::draw(modeShape(mode), modeX, cy, ICON_SIZE * 1.15f, UiTheme::textFaint());
             if (!blocked && NewUi::hit(modeX - HIT * 0.5f, cy - HIT * 0.5f, HIT, HIT)) {
                 Page::tooltip("临时播放期间按顺序播放", modeX - HIT * 0.5f, cy - HIT * 0.5f, HIT, HIT);
             }
-        } else if (MusicRows::shapeButton(scope + "#mode", (int) modeShape(mode), Player::modeName(mode), modeX, cy,
-                                          ICON_SIZE, rest, hover, blocked)) {
+        } else if (MusicRows::shapeButton(scope + "#mode", (int) modeShape(mode),
+                                          lyrics ? std::string() : Player::modeName(mode), modeX, cy, ICON_SIZE, rest,
+                                          hover, blocked)) {
             Player::setMode(Player::nextMode());
         } else if (!blocked && NewUi::rightClick && NewUi::hit(modeX - HIT * 0.5f, cy - HIT * 0.5f, HIT, HIT)) {
             NewUi::rightClick = false;
@@ -1212,6 +1495,10 @@ namespace PlayerBar {
                                    ICON_SIZE, queueOpen ? hover : rest, hover, blocked)) {
             QueuePanel::toggle();
         }
+    }
+
+    std::string equalizerHint() {
+        return eqHint();
     }
 
     std::string qualityHint() {
@@ -1288,7 +1575,7 @@ namespace PlayerBar {
     void draw() {
         const MusicSearch::Song* song = Player::current();
         if (song == nullptr) {
-            closeOverflow();
+            clearCurrentState();
         }
         bool blocked = false;
         if (docked()) {
@@ -1307,7 +1594,12 @@ namespace PlayerBar {
             float cx = x + w * 0.5f;
             left(*song, x + PAD + 6.0f, cy, cx - CONTROLS_HALF - ZONE_GAP, blocked);
             center(cx, cy, blocked);
-            right(*song, cx + CONTROLS_HALF + ZONE_GAP, x + w - PAD - 6.0f, cy, blocked);
+            song = Player::current();
+            if (song != nullptr) {
+                right(*song, cx + CONTROLS_HALF + ZONE_GAP, x + w - PAD - 6.0f, cy, blocked);
+            } else {
+                clearCurrentState();
+            }
             line(x, y, w, blocked);
             return;
         }
@@ -1329,7 +1621,12 @@ namespace PlayerBar {
         float cy = y + CENTER_Y;
         left(*song, x + PAD, cy, cx - CONTROLS_HALF - ZONE_GAP, blocked);
         center(cx, cy, blocked);
-        right(*song, cx + CONTROLS_HALF + ZONE_GAP, x + w - PAD, cy, blocked);
+        song = Player::current();
+        if (song != nullptr) {
+            right(*song, cx + CONTROLS_HALF + ZONE_GAP, x + w - PAD, cy, blocked);
+        } else {
+            clearCurrentState();
+        }
         band(x, y, w, blocked);
     }
 

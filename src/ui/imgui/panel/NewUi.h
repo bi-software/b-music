@@ -247,6 +247,8 @@ namespace NewUi {
     void bringWindowToFront(int id);
     void sendWindowBack(int id);
     bool hit(float x, float y, float w, float h);
+    bool compactSliderInput(const std::string& id, const std::shared_ptr<NumberValue>& value, float x, float y, float w,
+                            bool blocked);
     bool windowBlocks();
     bool rawHit(float x, float y, float w, float h);
     bool overlayCoversMouse();
@@ -330,6 +332,7 @@ namespace NewUi {
                        float bottom, float minWidth = 160.0f);
     void closeMenu();
     void menuLayer();
+    void paintMenu(float open, float pivotX, float pivotY, const std::function<void()>& paint);
 
     void openLink(const std::string& url);
     void markDoc(const std::string& target, const std::string& text, float anchorX, float rowY);

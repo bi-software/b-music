@@ -316,6 +316,10 @@ namespace SettingsScreen::detail {
                                                   {Player::Taste::Explore, "没听过的歌"}});
                                      },
                                      "漫游 推荐 口味 熟悉 探索 roam taste", DEVICE_W),
+                             Row::toggle(
+                                     "settings#playReport", "上报听歌记录", [] { return Player::playReport(); },
+                                     [](bool on) { Player::setPlayReport(on); },
+                                     "上报 听歌 记录 打卡 排行 网易云 scrobble report"),
                      };
                  }},
                 {"playback.source", "音源",
@@ -359,9 +363,9 @@ namespace SettingsScreen::detail {
                                      "本地 播放 优先 音质 替换 文件 local", DEVICE_W),
                              Row::toggle(
                                      "settings#localHijackReport", "播放本地文件时上报听歌记录",
-                                     [] { return Player::localHijackReport(); },
+                                     [] { return Player::playReport() && Player::localHijackReport(); },
                                      [](bool on) { Player::setLocalHijackReport(on); },
-                                     "本地 文件 听歌 记录 上报 打卡 排行 report"),
+                                     "本地 文件 听歌 记录 上报 打卡 排行 report", {}, Player::playReport),
                      };
                  }},
         };
@@ -451,6 +455,11 @@ namespace SettingsScreen::detail {
                                      [] { return configFlag("lyricRomanization", false); },
                                      [](bool on) { setConfigFlag("lyricRomanization", on); },
                                      "罗马音 音译 注音 拼音 romaji romanization"),
+                             Row::toggle(
+                                     "settings#ruby", "显示振假名",
+                                     [] { return configFlag("lyricRuby", true); },
+                                     [](bool on) { setConfigFlag("lyricRuby", on); },
+                                     "振假名 注音 假名 读音 日语 ruby furigana"),
                              Row::toggle(
                                      "settings#swapTranslationRoman", "对调翻译与罗马音",
                                      [] { return configFlag("lyricSwapTranslationRoman", false); },

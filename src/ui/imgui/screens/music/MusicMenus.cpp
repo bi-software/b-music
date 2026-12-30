@@ -121,14 +121,26 @@ namespace MusicMenus {
             }
             return items;
         }
+
+        void openCollect(std::int64_t song, float x, float y, bool above) {
+            if (song <= 0) {
+                return;
+            }
+            auto ids = std::make_shared<const std::vector<std::int64_t>>(std::vector<std::int64_t>{song});
+            if (above) {
+                NewUi::openMenuAbove("song#collect", collectItems(ids), x, y, WIDTH);
+            } else {
+                NewUi::openMenu("song#collect", collectItems(ids), x, y, WIDTH);
+            }
+        }
     }
 
     void collect(std::int64_t song, float x, float y) {
-        if (song <= 0) {
-            return;
-        }
-        auto ids = std::make_shared<const std::vector<std::int64_t>>(std::vector<std::int64_t>{song});
-        NewUi::openMenu("song#collect", collectItems(ids), x, y, WIDTH);
+        openCollect(song, x, y, false);
+    }
+
+    void collectAbove(std::int64_t song, float right, float bottom) {
+        openCollect(song, right, bottom, true);
     }
 
     void batch(std::shared_ptr<const Batch> data, Operation action, float x, float y, float width) {
@@ -234,6 +246,10 @@ namespace MusicMenus {
 
     void song(const MusicSearch::Song& song, std::int64_t playlist, float x, float y) {
         MusicSearch::Song target = song;
+        if (playlist > 0 && target.sourceId <= 0 && target.sourceType.empty()) {
+            target.sourceId = playlist;
+            target.sourceType = "list";
+        }
         NewUi::openMenu(
                 "menu#song",
                 [target, playlist] {
