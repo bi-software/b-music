@@ -62,6 +62,7 @@ namespace DiscordRpc {
         constexpr auto MIN_UPDATE_INTERVAL = std::chrono::milliseconds(1000);
         constexpr auto DEBOUNCE_DELAY = std::chrono::milliseconds(350);
         constexpr auto HANDSHAKE_TIMEOUT = std::chrono::milliseconds(2500);
+        constexpr auto CONNECT_TIMEOUT = std::chrono::milliseconds(500);
         constexpr auto WRITE_TIMEOUT = std::chrono::milliseconds(500);
         constexpr double DRIFT_THRESHOLD_SECONDS = 2.5;
 
@@ -350,8 +351,12 @@ namespace DiscordRpc {
                     dirs.push_back(root + "/app/com.discordapp.Discord");
                     dirs.push_back(root + "/snap.discord");
                 }
+                const auto deadline = Clock::now() + CONNECT_TIMEOUT;
                 for (const std::string& dir : dirs) {
                     for (int i = 0; i < 10; i++) {
+                        if (!running || Clock::now() >= deadline) {
+                            return false;
+                        }
                         std::string path = dir + "/discord-ipc-" + std::to_string(i);
                         if (path.size() >= sizeof(sockaddr_un::sun_path)) {
                             continue;
@@ -363,16 +368,13 @@ namespace DiscordRpc {
                         sockaddr_un addr{};
                         addr.sun_family = AF_UNIX;
                         std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
-                        if (::connect(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0) {
+                        if (connectUnix(sock, addr, deadline)) {
 #ifdef SO_NOSIGPIPE
                             int one = 1;
                             setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
-                            int flags = fcntl(sock, F_GETFL, 0);
-                            if (flags >= 0 && fcntl(sock, F_SETFL, flags | O_NONBLOCK) == 0) {
-                                fd = sock;
-                                return true;
-                            }
+                            fd = sock;
+                            return true;
                         }
                         ::close(sock);
                     }
@@ -477,6 +479,40 @@ namespace DiscordRpc {
                     return false;
                 }
                 return GetOverlappedResult(handle, &io, &count, FALSE) && count != 0;
+            }
+#else
+            static bool connectUnix(int sock, const sockaddr_un& addr, Clock::time_point deadline) {
+                int flags = fcntl(sock, F_GETFL, 0);
+                if (flags < 0 || fcntl(sock, F_SETFL, flags | O_NONBLOCK) < 0) {
+                    return false;
+                }
+                if (::connect(sock, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0) {
+                    return true;
+                }
+                // On Linux a full AF_UNIX queue returns EAGAIN with no pending connection.
+                if (errno != EINPROGRESS) {
+                    return false;
+                }
+                while (running) {
+                    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
+                    if (left.count() <= 0) {
+                        return false;
+                    }
+                    pollfd pfd{sock, POLLOUT, 0};
+                    const auto wait = std::min(left, std::chrono::milliseconds(25));
+                    int ready = ::poll(&pfd, 1, static_cast<int>(wait.count()));
+                    if (ready == 0 || (ready < 0 && errno == EINTR)) {
+                        continue;
+                    }
+                    if (ready < 0 || (pfd.revents & POLLOUT) == 0 ||
+                        (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+                        return false;
+                    }
+                    int error = 0;
+                    socklen_t size = sizeof(error);
+                    return getsockopt(sock, SOL_SOCKET, SO_ERROR, &error, &size) == 0 && error == 0;
+                }
+                return false;
             }
 #endif
 
