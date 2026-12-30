@@ -1070,6 +1070,14 @@ namespace MiniPlayer {
             }
             UiRender::outline(0.0f, 0.0f, w, h, radius, white(0.16f));
 
+            if (song != nullptr && !blocked && menusFit() && NewUi::hit(0.0f, 0.0f, w, h) &&
+                !hitsControl(NewUi::mouseX, NewUi::mouseY) && NewUi::rightClick) {
+                NewUi::rightClick = false;
+                volume.close();
+                NewUi::closeMenu();
+                MusicMenus::song(*song, 0, NewUi::mouseX, NewUi::mouseY);
+            }
+
             if (!blocked && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
                 doubleClick(NewUi::mouseX, NewUi::mouseY);
             }
