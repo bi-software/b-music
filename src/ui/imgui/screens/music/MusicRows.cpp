@@ -92,7 +92,7 @@ namespace MusicRows {
 
         float vipSpace(const MusicSearch::Song& song, bool missing, float room) {
             if (!song.vip || missing || song.id <= 0 || song.name.empty() || !song.file.empty() ||
-                permanentlyExempt(song)) {
+                permanentlyExempt(song) || Player::copyrightMissing(song)) {
                 return 0.0f;
             }
             float space = TAG_GAP + CROWN_WIDTH;
@@ -100,9 +100,7 @@ namespace MusicRows {
         }
 
         void crown(float x, float centerY) {
-            SvgIcon::draw(SvgIcon::Shape::Sparkle, x + CROWN_WIDTH * 0.5f, centerY, CROWN_SIZE,
-                          UiTheme::isLight() ? UiRender::color(179, 134, 50, 235) : UiRender::color(226, 195, 132, 235),
-                          true);
+            vipMark(x, centerY, UiTheme::isLight());
         }
 
         int badgeFamily(const std::string& count) {
@@ -153,8 +151,7 @@ namespace MusicRows {
             return UiRender::mix(UiTheme::textMuted(), UiTheme::textSecondary(), 0.35f);
         }
 
-        void heart(const std::string& key, std::int64_t song, const std::string& name, float cx, float cy,
-                   bool blocked) {
+        void heart(const std::string& key, std::int64_t song, float cx, float cy, bool blocked) {
             bool liked = Library::likes(song);
             if (!heartButton("rows#like#" + key, liked, cx, cy, 13.0f, blocked)) {
                 return;
@@ -162,7 +159,7 @@ namespace MusicRows {
             if (!Account::signedIn()) {
                 LoginDialog::open();
             } else {
-                Library::like(song, !liked, name);
+                Library::like(song, !liked);
             }
         }
     }
@@ -249,8 +246,8 @@ namespace MusicRows {
         if (!song) {
             return {};
         }
-        bool missing = Player::copyrightMissing(*song);
-        return {missing, missing && !SongRights::unblock()};
+        bool locked = Player::copyrightLocked(*song);
+        return {locked, locked};
     }
 
     constexpr const char* COPYRIGHT_SUFFIX = " (无版权)";
@@ -343,6 +340,11 @@ namespace MusicRows {
     uint32_t coverTint(const std::string& url, float size) {
         float k = UiRender::uiScale * UiRender::pixelScale();
         return Covers::tint(url, std::max(1, (int) std::lround(size * k)));
+    }
+
+    void vipMark(float x, float centerY, bool light) {
+        SvgIcon::draw(SvgIcon::Shape::Sparkle, x + CROWN_WIDTH * 0.5f, centerY, CROWN_SIZE,
+                      light ? UiRender::color(179, 134, 50, 235) : UiRender::color(226, 195, 132, 235), true);
     }
 
     void prefetch(const std::string& url) {
@@ -684,7 +686,7 @@ namespace MusicRows {
         bool play = false;
         float cy = y + h * 0.5f;
         if (!selecting && item.song > 0) {
-            heart(item.key, item.song, item.title, heartX, cy, blocked);
+            heart(item.key, item.song, heartX, cy, blocked);
             limit = heartX - 20.0f;
         }
         auto [missing, locked] = copyrightHint(item.local ? nullptr : item.track.get());

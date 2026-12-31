@@ -19,6 +19,7 @@ namespace MiniPlayer {
     bool takeChange();
     bool isDragArea(float x, float y);
     bool doubleClick(float x, float y);
+    bool rightClick(float x, float y);
     void draw(float w, float h, float radius);
     bool compact();
     void setCompact(bool on);

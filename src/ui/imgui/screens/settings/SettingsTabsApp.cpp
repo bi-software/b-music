@@ -1,7 +1,9 @@
 #include "ui/imgui/screens/settings/SettingsScreenInternal.h"
 
+#include "app/music/Checkin.h"
 #include "app/music/MusicApi.h"
 #include "app/player/DiscordRpc.h"
+#include "app/player/Player.h"
 #include "app/system/Notices.h"
 #include "app/system/Paths.h"
 #include "app/system/Platform.h"
@@ -17,6 +19,8 @@
 #include "ui/imgui/panel/UiSound.h"
 #include "ui/imgui/panel/UiTheme.h"
 #include "ui/imgui/panel/UiWidgets.h"
+#include "ui/imgui/screens/lyrics/DesktopLyrics.h"
+#include "ui/imgui/screens/lyrics/LyricsTools.h"
 #include "ui/imgui/screens/player/MiniLyrics.h"
 #include "ui/imgui/screens/player/MiniPlayer.h"
 #include "ui/imgui/screens/player/PlayerBar.h"
@@ -56,6 +60,7 @@ namespace SettingsScreen::detail {
         constexpr float PLACE_PAD = 7.0f;
         constexpr const char* PLACE_NAMES[] = {"显示", "折叠", "隐藏"};
         constexpr const char* TOOLS_ID = "settings#playerTools";
+        constexpr const char* LYRICS_TOOLS_ID = "settings#lyricsTools";
 
 #if defined(__APPLE__)
         constexpr const char* MINI_HIDE_LABEL = "隐藏程序坞图标";
@@ -70,6 +75,8 @@ namespace SettingsScreen::detail {
 
         bool revealTools = false;
         bool openTools = false;
+        bool revealLyricsTools = false;
+        bool openLyricsTools = false;
 
         std::vector<PlayerTools::Entry> settingTools() {
             std::vector<PlayerTools::Entry> out;
@@ -81,8 +88,52 @@ namespace SettingsScreen::detail {
             return out;
         }
 
+        std::vector<LyricsTools::Entry> settingLyricsTools() {
+            std::vector<LyricsTools::Entry> out;
+            for (const LyricsTools::Entry& entry : LyricsTools::entries()) {
+                if (LyricsTools::supported(entry.tool)) {
+                    out.push_back(entry);
+                }
+            }
+            return out;
+        }
+
         float placeWidth(int place) {
             return UiFont::width(PLACE_NAMES[place], UiFont::MEDIUM, UiWidgets::TEXT_SMALL) + PLACE_PAD * 2.0f;
+        }
+
+        float placeControlWidth() {
+            return placeWidth(0) + placeWidth(1) + placeWidth(2) + 4.0f;
+        }
+
+        void paintPlaceControl(int currentPlace, float x, float y, float h, bool blocked,
+                               const std::function<void(int)>& onSelect) {
+            float top = y + (h - PLACE_H) * 0.5f;
+            UiRender::roundRect(x, top, placeControlWidth(), PLACE_H, 7.0f, UiTheme::surfaceRaised());
+            float cursor = x + 2.0f;
+            for (int i = 0; i < 3; i++) {
+                float w = placeWidth(i);
+                bool active = i == currentPlace;
+                bool hovered = !blocked && NewUi::hit(cursor, top, w, PLACE_H);
+                if (active) {
+                    UiRender::roundRect(cursor, top + 2.0f, w, PLACE_H - 4.0f, 5.0f, UiTheme::surface());
+                    UiRender::outline(cursor, top + 2.0f, w, PLACE_H - 4.0f, 5.0f,
+                                      UiTheme::border(UiTheme::outlineSoft()));
+                }
+                UiRender::textY(PLACE_NAMES[i], cursor + PLACE_PAD, top, PLACE_H,
+                                active            ? UiTheme::textPrimary()
+                                        : hovered ? UiTheme::textSecondary()
+                                                  : UiTheme::textMuted(),
+                                UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
+                if (hovered) {
+                    UiCursor::hand();
+                }
+                if (!blocked && NewUi::click(cursor, top, w, PLACE_H) && !active) {
+                    UiSound::request(UiSound::TICK);
+                    onSelect(i);
+                }
+                cursor += w;
+            }
         }
 
         std::string countText(int shown, int folded, int hidden) {
@@ -164,37 +215,86 @@ namespace SettingsScreen::detail {
             }
 
             float controlWidth() override {
-                return placeWidth(0) + placeWidth(1) + placeWidth(2) + 4.0f;
+                return placeControlWidth();
             }
 
             void paintControl(const std::string& option, float x, float y, float h, bool blocked) override {
                 PlayerTools::Entry entry = entryOf(option);
-                float top = y + (h - PLACE_H) * 0.5f;
-                UiRender::roundRect(x, top, controlWidth(), PLACE_H, 7.0f, UiTheme::surfaceRaised());
-                float cursor = x + 2.0f;
-                for (int i = 0; i < 3; i++) {
-                    float w = placeWidth(i);
-                    bool active = i == (int) entry.place;
-                    bool hovered = !blocked && NewUi::hit(cursor, top, w, PLACE_H);
-                    if (active) {
-                        UiRender::roundRect(cursor, top + 2.0f, w, PLACE_H - 4.0f, 5.0f, UiTheme::surface());
-                        UiRender::outline(cursor, top + 2.0f, w, PLACE_H - 4.0f, 5.0f,
-                                          UiTheme::border(UiTheme::outlineSoft()));
+                paintPlaceControl((int) entry.place, x, y, h, blocked,
+                                  [tool = entry.tool](int place) { PlayerTools::place(tool, (PlayerTools::Place) place); });
+            }
+        };
+
+        struct LyricsToolChoice final : Choice {
+            LyricsToolChoice() : Choice(LYRICS_TOOLS_ID) {}
+
+            static LyricsTools::Entry entryOf(const std::string& option) {
+                for (const LyricsTools::Entry& entry : settingLyricsTools()) {
+                    if (option == LyricsTools::name(entry.tool)) {
+                        return entry;
                     }
-                    UiRender::textY(PLACE_NAMES[i], cursor + PLACE_PAD, top, PLACE_H,
-                                    active            ? UiTheme::textPrimary()
-                                            : hovered ? UiTheme::textSecondary()
-                                                      : UiTheme::textMuted(),
-                                    UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
-                    if (hovered) {
-                        UiCursor::hand();
-                    }
-                    if (!blocked && NewUi::click(cursor, top, w, PLACE_H) && !active) {
-                        UiSound::request(UiSound::TICK);
-                        PlayerTools::place(entry.tool, (PlayerTools::Place) i);
-                    }
-                    cursor += w;
                 }
+                return {};
+            }
+
+            std::vector<std::string> options() override {
+                std::vector<std::string> out;
+                for (const LyricsTools::Entry& entry : settingLyricsTools()) {
+                    out.emplace_back(LyricsTools::name(entry.tool));
+                }
+                return out;
+            }
+
+            bool multi() override {
+                return true;
+            }
+
+            std::string label() override {
+                int counts[3] = {};
+                for (const LyricsTools::Entry& entry : settingLyricsTools()) {
+                    counts[(int) entry.place]++;
+                }
+                return countText(counts[0], counts[1], counts[2]);
+            }
+
+            uint32_t optionColor(const std::string& option, bool) override {
+                return entryOf(option).place == LyricsTools::Place::Hidden ? UiTheme::textFaint()
+                                                                           : UiTheme::textPrimary();
+            }
+
+            bool optionMark(const std::string&) override {
+                return true;
+            }
+
+            void paintOptionMark(const std::string& option, float x, float y, float size) override {
+                SvgIcon::draw((SvgIcon::Shape) LyricsTools::shape(entryOf(option).tool), x + size * 0.5f,
+                              y + size * 0.5f, size, optionColor(option, false));
+            }
+
+            bool reorderable() override {
+                return true;
+            }
+
+            void reorder(int from, int to) override {
+                std::vector<LyricsTools::Entry> tools = settingLyricsTools();
+                int count = (int) tools.size();
+                if (from >= 0 && from < count && to >= 0 && to < count && from != to) {
+                    LyricsTools::move(tools[(size_t) from].tool, tools[(size_t) to].tool);
+                }
+            }
+
+            int visibleOptions() override {
+                return LIST_ROWS;
+            }
+
+            float controlWidth() override {
+                return placeControlWidth();
+            }
+
+            void paintControl(const std::string& option, float x, float y, float h, bool blocked) override {
+                LyricsTools::Entry entry = entryOf(option);
+                paintPlaceControl((int) entry.place, x, y, h, blocked,
+                                  [tool = entry.tool](int place) { LyricsTools::place(tool, (LyricsTools::Place) place); });
             }
         };
 
@@ -274,6 +374,15 @@ namespace SettingsScreen::detail {
             if (openTools && UiOverlays::isEmpty()) {
                 openTools = false;
                 NewUi::openChoice(choice, Page::controlRight() - width, y + Page::FIELD_Y, width, TOOLS_ID);
+            }
+        }
+
+        void lyricsToolsRow(float y, bool blocked, float width) {
+            auto choice = std::make_shared<LyricsToolChoice>();
+            select(LYRICS_TOOLS_ID, choice, y, blocked, width);
+            if (openLyricsTools && UiOverlays::isEmpty()) {
+                openLyricsTools = false;
+                NewUi::openChoice(choice, Page::controlRight() - width, y + Page::FIELD_Y, width, LYRICS_TOOLS_ID);
             }
         }
 
@@ -549,104 +658,52 @@ namespace SettingsScreen::detail {
                     .block(blocked);
             field.paint();
         }
+
+        void desktopLyricsColorRow(float y, bool blocked) {
+            static const auto played = Bind::color("settings#desktopPlayedColor", DesktopLyrics::playedColor,
+                                                   DesktopLyrics::setPlayedColor);
+            static const auto unplayed = Bind::color("settings#desktopUnplayedColor", DesktopLyrics::unplayedColor,
+                                                     DesktopLyrics::setUnplayedColor);
+            float right = Page::controlRight();
+            auto swatch = [&](const std::string& label, const std::shared_ptr<ColorBinding>& color, uint32_t fallback) {
+                color->resetTo(fallback);
+                color->opaque = true;
+                float x = right - 15.0f;
+                float left = x - 8.0f - UiFont::width(label, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
+                UiRender::textLine(label, left, y, Page::ROW_H, UiTheme::textMuted(), UiFont::MEDIUM,
+                                   UiWidgets::TEXT_CONTROL);
+                SwatchWidget widget(color);
+                widget.swatchAt(x, y + Page::SWATCH_Y)
+                        .picker(x - 214.0f - 12.0f, y - 120.0f)
+                        .hoverRing()
+                        .block(blocked);
+                widget.paint();
+                UiRender::outline(x, y + Page::SWATCH_Y, 15.0f, 15.0f, 5.0f, UiTheme::border(UiTheme::outlineSoft()));
+                right = left - 18.0f;
+            };
+            swatch("未播", unplayed, DesktopLyrics::defaultUnplayedColor());
+            swatch("已播", played, DesktopLyrics::defaultPlayedColor());
+            Page::label("桌面歌词颜色", y, std::max(0.0f, right - Page::labelX()), blocked);
+        }
     }
 
     void requestRevealTools() {
         revealTools = true;
-        openTools = true;
+        openTools = false;
+        revealLyricsTools = false;
+        openLyricsTools = false;
     }
 
-    std::vector<Group> lookGroups() {
+    void requestRevealLyricsTools() {
+        revealLyricsTools = true;
+        openLyricsTools = false;
+        revealTools = false;
+        openTools = false;
+    }
+
+    std::vector<Group> appearanceGroups() {
         return {
-                {"look.interface", "界面",
-                 [] {
-                     return std::vector<Row>{
-                             Row::select(
-                                     "settings#zoom", "界面缩放",
-                                     [] {
-                                         std::vector<std::pair<int, std::string>> zooms;
-                                         for (int percent : Appearance::zooms()) {
-                                             zooms.emplace_back(percent, std::to_string(percent) + "%");
-                                         }
-                                         return ModeBinding::mapped<int>(
-                                                 "settings#zoom", [] { return Appearance::zoom(); },
-                                                 [](int percent) { Appearance::setZoom(percent); }, std::move(zooms));
-                                     },
-                                     "缩放 比例 大小 DPI zoom scale"),
-                             Row::select(
-                                     "settings#miniZoom", "迷你模式缩放",
-                                     [] {
-                                         std::vector<std::pair<int, std::string>> zooms = {{0, "跟随界面缩放"}};
-                                         for (int percent : Appearance::zooms()) {
-                                             zooms.emplace_back(percent, std::to_string(percent) + "%");
-                                         }
-                                         return ModeBinding::mapped<int>(
-                                                 "settings#miniZoom", [] { return Appearance::miniZoom(); },
-                                                 [](int percent) { Appearance::setMiniZoom(percent); },
-                                                 std::move(zooms));
-                                     },
-                                     "迷你 缩放 比例 大小 mini player zoom scale"),
-                             Row::custom(
-                                     "settings#uiFont", "界面字体", "界面字体 字体 自定义字体 font ui",
-                                     [](float y, bool blocked) { uiFontRow(y, blocked); }, RowKind::Select),
-                             Row::select(
-                                     "settings#themeFontScale", "界面字体大小",
-                                     [] {
-                                         std::vector<std::pair<int, std::string>> scales;
-                                         for (int percent : {90, 95, 100, 105, 110, 115}) {
-                                             scales.emplace_back(percent, std::to_string(percent) + "%");
-                                         }
-                                         return ModeBinding::mapped<int>(
-                                                 "settings#themeFontScale",
-                                                 [] { return (int) std::lround(ThemeFonts::userScale() * 100.0f); },
-                                                 [](int percent) {
-                                                     ThemeFonts::setUserScale((float) percent / 100.0f);
-                                                 },
-                                                 std::move(scales));
-                                     },
-                                     "主题字体大小 字体 字号 font scale"),
-                             Row::select(
-                                     "settings#themeFrameCap", "动画帧率",
-                                     [] {
-                                         return ModeBinding::mapped<int>(
-                                                 "settings#themeFrameCap", [] { return ThemeRuntime::frameCap(); },
-                                                 [](int fps) { ThemeRuntime::setFrameCap(fps); },
-                                                 {{0, "跟随屏幕刷新率"},
-                                                  {60, "60 FPS"},
-                                                  {30, "30 FPS"},
-                                                  {24, "24 FPS"}});
-                                     },
-                                     "帧率 FPS 刷新率 frame cap"),
-                             Row::toggle(
-                                     "settings#sounds", "界面音效", [] { return Appearance::uiSounds(); },
-                                     [](bool on) { Appearance::setUiSounds(on); }, "音效 声音 提示音 sound ui"),
-                     };
-                 }},
-                {"look.playerBar", "播放栏",
-                 [] {
-                     return std::vector<Row>{
-                             Row::select(
-                                     "settings#bar", "播放栏样式",
-                                     [] {
-                                         return ModeBinding::mapped<bool>(
-                                                 "settings#bar", [] { return PlayerBar::docked(); },
-                                                 [](bool docked) { PlayerBar::setDocked(docked); },
-                                                 {{true, "贴在底部"}, {false, "悬浮卡片"}});
-                                     },
-                                     "底部 悬浮 卡片 bar docked"),
-                             Row::customSelect(
-                                     TOOLS_ID, "播放栏按钮",
-                                     optionWords(*std::make_shared<ToolChoice>(), "顺序 显示 折叠 隐藏 tool bar"),
-                                     playerToolsRow),
-                             Row::toggle(
-                                     "settings#barTint", "播放栏颜色跟随封面", [] { return PlayerBar::coverTint(); },
-                                     [](bool on) { PlayerBar::setCoverTint(on); }, "颜色 封面 取色 tint cover"),
-                             Row::action(
-                                     "settings#resetTools", "恢复默认播放栏按钮", "恢复", Icon::REFRESH,
-                                     [] { PlayerTools::restore(); }, "顺序 tool reset"),
-                     };
-                 }},
-                {"look.themeMode", "主题模式",
+                {"appearance.mode", "配色",
                  [] {
                      return std::vector<Row>{
                              Row::customSelect(
@@ -657,20 +714,15 @@ namespace SettingsScreen::detail {
                                      "settings#themeDark", "暗色主题", "暗色 深色 主题 dark theme",
                                      [](float y, bool blocked, float w) { systemThemeRow(true, y, blocked, w); },
                                      DEVICE_W, ThemeRuntime::followsSystem),
+                             Row::custom(
+                                     "settings#accent", "主题色", "主题色 强调色 配色 颜色 accent color swatch",
+                                     [](float y, bool blocked) { accentRow(y, blocked); }, RowKind::Color),
                              Row::toggle("settings#themeFollowSystem", "主题跟随系统", ThemeRuntime::followsSystem,
                                          ThemeRuntime::setFollowSystem,
                                          "主题 跟随系统 深色 浅色 亮色 暗色 system theme"),
                      };
                  }},
-                {"look.themeColor", "主题配色",
-                 [] {
-                     return std::vector<Row>{
-                             Row::custom(
-                                     "settings#accent", "主题色", "主题色 强调色 配色 颜色 accent color swatch",
-                                     [](float y, bool blocked) { accentRow(y, blocked); }, RowKind::Color),
-                     };
-                 }},
-                {"look.themeSettings", "主题设置",
+                {"appearance.themeSettings", "主题设置",
                  [] {
                      std::vector<Row> rows;
                      for (const ThemeSetting& setting : ThemeRuntime::settings()) {
@@ -694,22 +746,40 @@ namespace SettingsScreen::detail {
                      }
                      return rows;
                  }},
-                {"look.themeEffects", "主题效果",
+                {"appearance.visual", "应用视觉",
                  [] {
                      return std::vector<Row>{
-                             Row::toggle(
-                                     "settings#themeAnimation", "主题动画",
-                                     [] { return ThemeRuntime::animationEnabled(); },
-                                     [](bool on) { ThemeRuntime::setAnimationEnabled(on); },
-                                     "主题 动画 特效 animation"),
+                             Row::select(
+                                     "settings#zoom", "界面缩放",
+                                     [] {
+                                         std::vector<std::pair<int, std::string>> zooms;
+                                         for (int percent : Appearance::zooms()) {
+                                             zooms.emplace_back(percent, std::to_string(percent) + "%");
+                                         }
+                                         return ModeBinding::mapped<int>(
+                                                 "settings#zoom", [] { return Appearance::zoom(); },
+                                                 [](int percent) { Appearance::setZoom(percent); }, std::move(zooms));
+                                     },
+                                     "缩放 比例 大小 DPI zoom scale"),
                              Row::custom(
-                                     "settings#themeShaders", "自定义着色器", "着色器 滤镜 效果 shader",
-                                     [](float y, bool blocked) { shaderRow(y, blocked); }, RowKind::Toggle),
-                     };
-                 }},
-                {"look.background", "背景",
-                 [] {
-                     return std::vector<Row>{
+                                     "settings#uiFont", "界面字体", "界面字体 字体 自定义字体 font ui",
+                                     [](float y, bool blocked) { uiFontRow(y, blocked); }, RowKind::Select),
+                             Row::select(
+                                     "settings#themeFontScale", "界面字体大小",
+                                     [] {
+                                         std::vector<std::pair<int, std::string>> scales;
+                                         for (int percent : {90, 95, 100, 105, 110, 115}) {
+                                             scales.emplace_back(percent, std::to_string(percent) + "%");
+                                         }
+                                         return ModeBinding::mapped<int>(
+                                                 "settings#themeFontScale",
+                                                 [] { return (int) std::lround(ThemeFonts::userScale() * 100.0f); },
+                                                 [](int percent) {
+                                                     ThemeFonts::setUserScale((float) percent / 100.0f);
+                                                 },
+                                                 std::move(scales));
+                                     },
+                                     "主题字体大小 字体 字号 font scale"),
                              Row::custom("settings#backgroundFile", "背景图片",
                                          "背景 图片 壁纸 background wallpaper image", backgroundRow),
                              Row::custom("settings#backgroundBlur", "背景模糊度",
@@ -720,25 +790,188 @@ namespace SettingsScreen::detail {
                                      [] { return Appearance::backgroundImage(); },
                                      [](bool on) { Appearance::setBackgroundImage(on); },
                                      "背景 图片 壁纸 background wallpaper image", Background::available),
+                             Row::toggle(
+                                     "settings#sounds", "界面音效", [] { return Appearance::uiSounds(); },
+                                     [](bool on) { Appearance::setUiSounds(on); }, "音效 声音 提示音 sound ui"),
+                             Row::link("settings#hideCommunityEntry", "隐藏社区功能",
+                                       [] { openAccount("隐藏社区功能"); }),
+                             Row::link("settings#systemFrameEntry", "使用系统窗口边框",
+                                       [] { openGeneral("使用系统窗口边框"); }),
                      };
                  }},
-                {"look.window", "窗口",
+                {"appearance.effects", "性能",
                  [] {
                      return std::vector<Row>{
+                             Row::select(
+                                     "settings#themeFrameCap", "动画帧率",
+                                     [] {
+                                         return ModeBinding::mapped<int>(
+                                                 "settings#themeFrameCap", [] { return ThemeRuntime::frameCap(); },
+                                                 [](int fps) { ThemeRuntime::setFrameCap(fps); },
+                                                 {{0, "跟随屏幕刷新率"},
+                                                  {60, "60 FPS"},
+                                                  {30, "30 FPS"},
+                                                  {24, "24 FPS"}});
+                                     },
+                                     "帧率 FPS 刷新率 frame cap"),
                              Row::toggle(
-                                     "settings#systemFrame", "使用系统窗口边框",
-                                     [] { return Appearance::systemFrame(); },
-                                     [](bool on) { Appearance::setSystemFrame(on); }, "窗口 边框 标题栏 frame border"),
-                             Row::toggle(
-                                     "settings#rememberWindow", "记住窗口大小",
-                                     [] { return Appearance::rememberWindow(); },
-                                     [](bool on) { Appearance::setRememberWindow(on); },
-                                     "窗口 大小 记忆 remember window"),
+                                     "settings#themeAnimation", "主题动画",
+                                     [] { return ThemeRuntime::animationEnabled(); },
+                                     [](bool on) { ThemeRuntime::setAnimationEnabled(on); },
+                                     "主题 动画 特效 animation"),
+                             Row::custom(
+                                     "settings#themeShaders", "自定义着色器", "着色器 滤镜 效果 shader",
+                                     [](float y, bool blocked) { shaderRow(y, blocked); }, RowKind::Toggle),
                      };
                  }},
-                {"look.mini", "迷你模式",
+        };
+    }
+
+    std::vector<Group> layoutGroups() {
+        return {
+                {"layout.playerBar", "播放栏",
                  [] {
                      return std::vector<Row>{
+                             Row::select(
+                                     "settings#bar", "播放栏样式",
+                                     [] {
+                                         return ModeBinding::mapped<bool>(
+                                                 "settings#bar", [] { return PlayerBar::docked(); },
+                                                 [](bool docked) { PlayerBar::setDocked(docked); },
+                                                 {{true, "贴在底部"}, {false, "悬浮卡片"}});
+                                     },
+                                     "底部 悬浮 卡片 bar docked"),
+                             Row::customSelect(
+                                     TOOLS_ID, "播放栏按钮",
+                                     optionWords(*std::make_shared<ToolChoice>(), "顺序 显示 折叠 隐藏 tool bar"),
+                                     playerToolsRow),
+                             Row::toggle(
+                                     "settings#playerToolsDisableDrag", "禁用播放栏拖拽排序",
+                                     [] { return PlayerTools::dragDisabled(); },
+                                     [](bool on) { PlayerTools::setDragDisabled(on); },
+                                     "播放栏 按钮 拖拽 排序 锁定 禁用 drag reorder"),
+                             Row::toggle(
+                                     "settings#barTint", "播放栏颜色跟随封面", [] { return PlayerBar::coverTint(); },
+                                     [](bool on) { PlayerBar::setCoverTint(on); }, "颜色 封面 取色 tint cover"),
+                             Row::action(
+                                     "settings#resetTools", "恢复默认播放栏按钮", "恢复", Icon::REFRESH,
+                                     [] { PlayerTools::restore(); }, "顺序 tool reset"),
+                     };
+                 }},
+                {"layout.lyricsPage", "正在播放页",
+                 [] {
+                     return std::vector<Row>{
+                             Row::customSelect(
+                                     LYRICS_TOOLS_ID, "快捷按钮",
+                                     optionWords(*std::make_shared<LyricsToolChoice>(),
+                                                 "正在播放页 播放页 歌词页 快捷 按钮 顺序 显示 折叠 隐藏 lyrics rail tool"),
+                                     lyricsToolsRow),
+                             Row::toggle(
+                                     "settings#lyricsToolsDisableDrag", "禁用正在播放页拖拽排序",
+                                     [] { return LyricsTools::dragDisabled(); },
+                                     [](bool on) { LyricsTools::setDragDisabled(on); },
+                                     "正在播放页 播放页 歌词页 快捷 按钮 拖拽 排序 锁定 禁用 drag reorder"),
+                             Row::action(
+                                     "settings#resetLyricsTools", "恢复默认快捷按钮", "恢复", Icon::REFRESH,
+                                     [] { LyricsTools::restore(); },
+                                     "正在播放页 播放页 歌词页 快捷 按钮 顺序 tool reset"),
+                     };
+                 }},
+                {"layout.sidebar", "侧栏",
+                 [] {
+                     return std::vector<Row>{
+                             Row::select(
+                                     "settings#sidebar", "侧栏项目", [] { return std::make_shared<SidebarChoice>(); },
+                                     optionWords(*std::make_shared<SidebarChoice>(), "导航 显示 隐藏 sidebar")),
+                     };
+                 }},
+        };
+    }
+
+    void layoutBeforeRender(const std::vector<std::pair<std::string, float>>& offsets) {
+        std::string target;
+        if (revealTools) {
+            revealTools = false;
+            openTools = true;
+            target = "layout.playerBar";
+        } else if (revealLyricsTools) {
+            revealLyricsTools = false;
+            openLyricsTools = true;
+            target = "layout.lyricsPage";
+        } else {
+            return;
+        }
+        for (const auto& [id, offset] : offsets) {
+            if (id == target) {
+                Page::jumpTo("settings#layout", offset);
+                return;
+            }
+        }
+    }
+
+    std::vector<Group> appModeGroups() {
+        return {
+                {"appMode.desktop", "桌面歌词",
+                 [] {
+                     if (!DesktopLyrics::supported()) {
+                         return std::vector<Row>{};
+                     }
+                     return std::vector<Row>{
+                             Row::select(
+                                     "settings#desktopLines", "显示行数",
+                                     [] {
+                                         return ModeBinding::mapped<int>(
+                                                 "settings#desktopLines", [] { return DesktopLyrics::lines(); },
+                                                 [](int count) { DesktopLyrics::setLines(count); },
+                                                 {{1, "1 句"}, {2, "2 句"}, {3, "3 句"}, {5, "5 句"}});
+                                     },
+                                     "行数 排版 desktop lyrics lines"),
+                             Row::select(
+                                     "settings#desktopAlign", "对齐方式",
+                                     [] {
+                                         return ModeBinding::mapped<int>(
+                                                 "settings#desktopAlign", [] { return DesktopLyrics::align(); },
+                                                 [](int value) { DesktopLyrics::setAlign(value); },
+                                                 {{DesktopLyrics::ALIGN_LEFT, "左对齐"},
+                                                  {DesktopLyrics::ALIGN_CENTER, "居中"},
+                                                  {DesktopLyrics::ALIGN_RIGHT, "右对齐"}});
+                                     },
+                                     "对齐 左对齐 居中 右对齐 排版 desktop lyrics align"),
+                             Row::font("settings#desktopFont", "桌面歌词字体", UiFont::LYRIC_DESKTOP,
+                                       "字体 桌面歌词 font desktop"),
+                             Row::custom("settings#desktopColor", "桌面歌词颜色",
+                                         "桌面歌词 颜色 配色 已播 未播 高亮 color swatch desktop",
+                                         desktopLyricsColorRow, RowKind::Color),
+                             Row::toggle(
+                                     "settings#desktopLyrics", "显示桌面歌词", [] { return DesktopLyrics::enabled(); },
+                                     [](bool on) { DesktopLyrics::setEnabled(on); }, "开关 desktop lyrics"),
+                             Row::toggle(
+                                     "settings#desktopLocked", "锁定桌面歌词", [] { return DesktopLyrics::locked(); },
+                                     [](bool on) { DesktopLyrics::setLocked(on); },
+                                     "显示 锁定 穿透 desktop lyrics lock"),
+                             Row::toggle(
+                                     "settings#desktopYield", "全屏时隐藏",
+                                     [] { return DesktopLyrics::hiddenOnFullscreen(); },
+                                     [](bool on) { DesktopLyrics::setHiddenOnFullscreen(on); },
+                                     "显示 全屏 隐藏 desktop lyrics fullscreen hide"),
+                     };
+                 }},
+                {"appMode.mini", "迷你模式",
+                 [] {
+                     return std::vector<Row>{
+                             Row::select(
+                                     "settings#miniZoom", "迷你模式缩放",
+                                     [] {
+                                         std::vector<std::pair<int, std::string>> zooms = {{0, "跟随界面缩放"}};
+                                         for (int percent : Appearance::zooms()) {
+                                             zooms.emplace_back(percent, std::to_string(percent) + "%");
+                                         }
+                                         return ModeBinding::mapped<int>(
+                                                 "settings#miniZoom", [] { return Appearance::miniZoom(); },
+                                                 [](int percent) { Appearance::setMiniZoom(percent); },
+                                                 std::move(zooms));
+                                     },
+                                     "迷你 缩放 比例 大小 mini player zoom scale"),
                              Row::toggle(
                                      "settings#miniCompact", "紧凑模式", [] { return MiniPlayer::compact(); },
                                      [](bool on) { MiniPlayer::setCompact(on); },
@@ -762,33 +995,7 @@ namespace SettingsScreen::detail {
                                      RowKind::Toggle, MiniPlayer::canHideFromTaskbar),
                      };
                  }},
-                {"look.sidebar", "侧栏",
-                 [] {
-                     return std::vector<Row>{
-                             Row::select(
-                                     "settings#sidebar", "侧栏项目", [] { return std::make_shared<SidebarChoice>(); },
-                                     optionWords(*std::make_shared<SidebarChoice>(), "导航 显示 隐藏 sidebar")),
-                             Row::toggle(
-                                     "settings#hideCommunity", "隐藏社区功能",
-                                     [] { return Appearance::hideCommunity(); },
-                                     [](bool on) { Appearance::setHideCommunity(on); },
-                                     "社区 隐藏 动态 私信 侧栏 绑定 社交 community hide"),
-                     };
-                 }},
         };
-    }
-
-    void lookBeforeRender(const std::vector<std::pair<std::string, float>>& offsets) {
-        if (!revealTools) {
-            return;
-        }
-        revealTools = false;
-        for (const auto& [id, offset] : offsets) {
-            if (id == "look.playerBar") {
-                Page::scrollTo("settings#look", offset);
-                return;
-            }
-        }
     }
 
     std::vector<Group> hotkeysGroups() {
@@ -847,9 +1054,47 @@ namespace SettingsScreen::detail {
         };
     }
 
+    std::vector<Group> accountGroups() {
+        return {
+                {"account.online", "在线服务",
+                 [] {
+                     return std::vector<Row>{
+                             Row::toggle(
+                                     "settings#searchHot", "获取搜索热词与热搜榜",
+                                     [] { return SearchOverlay::hotSearchEnabled(); },
+                                     [](bool on) { SearchOverlay::setHotSearchEnabled(on); },
+                                     "热搜 热词 搜索 推荐 hot search"),
+                             Row::toggle(
+                                     "settings#autoSign", "自动每日签到", [] { return Checkin::autoEnabled(); },
+                                     [](bool on) { Checkin::setAuto(on); },
+                                     "签到 自动签到 云贝 打卡 每日 账号 checkin sign auto"),
+                             Row::toggle(
+                                     "settings#hideCommunity", "隐藏社区功能",
+                                     [] { return Appearance::hideCommunity(); },
+                                     [](bool on) { Appearance::setHideCommunity(on); },
+                                     "社区 隐藏 动态 私信 侧栏 绑定 社交 隐私 community hide"),
+                     };
+                 }},
+                {"account.history", "听歌记录",
+                 [] {
+                     return std::vector<Row>{
+                             Row::toggle(
+                                     "settings#playReport", "上报听歌记录", [] { return Player::playReport(); },
+                                     [](bool on) { Player::setPlayReport(on); },
+                                     "上报 听歌 记录 打卡 排行 网易云 scrobble report"),
+                             Row::toggle(
+                                     "settings#localHijackReport", "播放本地文件时上报听歌记录",
+                                     [] { return Player::playReport() && Player::localHijackReport(); },
+                                     [](bool on) { Player::setLocalHijackReport(on); },
+                                     "本地 文件 听歌 记录 上报 打卡 排行 report", {}, Player::playReport),
+                     };
+                 }},
+        };
+    }
+
     std::vector<Group> generalGroups() {
         return {
-                {"general.system", "系统集成",
+                {"general.window", "系统集成",
                  [] {
                      return std::vector<Row>{
                              Row::select(
@@ -861,6 +1106,15 @@ namespace SettingsScreen::detail {
                                                  {{false, "退出"}, {true, "最小化到托盘"}});
                                      },
                                      "关闭 窗口 托盘 退出 最小化 close tray", SELECT_W, Appearance::traySupported),
+                             Row::toggle(
+                                     "settings#systemFrame", "使用系统窗口边框",
+                                     [] { return Appearance::systemFrame(); },
+                                     [](bool on) { Appearance::setSystemFrame(on); }, "窗口 边框 标题栏 frame border"),
+                             Row::toggle(
+                                     "settings#rememberWindow", "记住窗口大小",
+                                     [] { return Appearance::rememberWindow(); },
+                                     [](bool on) { Appearance::setRememberWindow(on); },
+                                     "窗口 大小 记忆 remember window"),
                              Row::toggle(
                                      "settings#desktopIconProgress", "任务栏或程序坞显示播放进度",
                                      [] { return configFlag("desktopIconProgress", true); },
@@ -912,16 +1166,6 @@ namespace SettingsScreen::detail {
                                      "settings#discordRpcPortal", "Discord Developer Portal", "打开", Icon::EXTERNAL,
                                      [] { Platform::openUrl("https://discord.com/developers/applications"); },
                                      "开发者门户 创建应用 application id"),
-                     };
-                 }},
-                {"general.search", "搜索",
-                 [] {
-                     return std::vector<Row>{
-                             Row::toggle(
-                                     "settings#searchHot", "获取搜索热词与热搜榜",
-                                     [] { return SearchOverlay::hotSearchEnabled(); },
-                                     [](bool on) { SearchOverlay::setHotSearchEnabled(on); },
-                                     "热搜 热词 搜索 推荐 hot search"),
                      };
                  }},
                 {"general.network", "网络",

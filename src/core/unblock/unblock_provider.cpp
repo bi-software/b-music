@@ -315,8 +315,9 @@ Result<PlayUrlInfo> toubiec_play_url(HttpClient &http, std::int64_t song_id,
 Result<PlayUrlInfo> unblock_play_url(HttpClient &http, const MusicDetail &song,
                                      std::string_view level,
                                      std::span<const UnblockSource> sources) {
-  constexpr std::array<UnblockSource, 3> kDefaultOrder = {
-      UnblockSource::Kuwo, UnblockSource::GdStudio, UnblockSource::Toubiec};
+  constexpr std::array<UnblockSource, 4> kDefaultOrder = {
+      UnblockSource::Bodian, UnblockSource::Kuwo, UnblockSource::GdStudio,
+      UnblockSource::Toubiec};
   const std::span<const UnblockSource> order =
       sources.empty() ? std::span<const UnblockSource>(kDefaultOrder) : sources;
 
@@ -324,6 +325,9 @@ Result<PlayUrlInfo> unblock_play_url(HttpClient &http, const MusicDetail &song,
   for (UnblockSource src : order) {
     Result<PlayUrlInfo> attempt = last_err;
     switch (src) {
+    case UnblockSource::Bodian:
+      attempt = bodian_match(http, song, level);
+      break;
     case UnblockSource::Kuwo:
       attempt = kuwo_match(http, song);
       break;
