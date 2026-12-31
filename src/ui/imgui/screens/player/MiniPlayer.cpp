@@ -472,7 +472,7 @@ namespace MiniPlayer {
             }
             UiSound::request(UiSound::TICK);
             if (Account::signedIn()) {
-                Library::like(song->id, !liked, song->name);
+                Library::like(song->id, !liked);
             } else {
                 leave();
                 LoginDialog::open();
