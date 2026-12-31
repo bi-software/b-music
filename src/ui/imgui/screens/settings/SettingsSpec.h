@@ -19,6 +19,7 @@ namespace SettingsScreen::spec {
         std::string label;
         std::string keywords;
         RowKind kind = RowKind::Custom;
+        bool searchable = true;
         float height = 0.0f;
         std::function<bool()> visible;
         std::function<void(float y, bool blocked)> draw;
@@ -36,6 +37,8 @@ namespace SettingsScreen::spec {
         static Row action(std::string id, std::string label, std::string buttonText, int glyph,
                           std::function<void()> onPress, std::string keywords = {},
                           std::function<bool()> visible = {});
+        static Row link(std::string id, std::string label, std::function<void()> onPress,
+                        std::function<bool()> visible = {});
         static Row custom(std::string id, std::string label, std::string keywords,
                           std::function<void(float y, bool blocked)> draw, RowKind kind = RowKind::Custom,
                           std::function<bool()> visible = {}, float height = 0.0f);
@@ -70,9 +73,24 @@ namespace SettingsScreen::spec {
         bool row = true;
     };
 
+    struct PreparedGroup {
+        Group group;
+        std::vector<Row> rows;
+        int count = 0;
+        float bodyH = 0.0f;
+    };
+
+    struct PreparedGroups {
+        std::vector<PreparedGroup> items;
+        std::vector<std::pair<std::string, float>> offsets;
+        float height = 0.0f;
+    };
+
     bool pageVisible(const Page& page);
     std::vector<Row> visibleRows(const Group& group);
+    PreparedGroups prepareGroups(std::vector<Group> groups);
     void renderRows(const std::vector<Row>& rows, float y, bool blocked);
+    void renderGroups(const PreparedGroups& prepared, float y, bool blocked);
     std::vector<SearchRow> searchRows(const std::vector<Page>& pages);
     void renderPage(const Page& page, bool covered);
 }

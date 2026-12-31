@@ -1,8 +1,11 @@
 #include "app/music/MusicSearch.h"
 #include "app/music/MusicApi.h"
+#include "app/music/SearchBackfill.h"
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <initializer_list>
 #include <functional>
@@ -22,7 +25,7 @@ namespace MusicSearch {
         std::string pending;
         std::string started;
         Clock::time_point deadline;
-        int serial = 0;
+        std::atomic<int> serial = 0;
         int outstanding = 0;
         Results shown;
         std::string failure;
@@ -137,10 +140,44 @@ namespace MusicSearch {
             }
         }
 
+        void backfill(const std::string& words, std::vector<b_music_base_ncm::MusicDetail> found, size_t limit,
+                      const std::atomic<int>& current, std::function<void(std::vector<SearchBackfill::Match>)> done) {
+            if (!SearchBackfill::enabled()) {
+                return;
+            }
+            MusicApi::post(
+                    [words, found = std::move(found), limit, ticket = current.load(), &current, done = std::move(done)](
+                            MusicApi::Client& client, std::stop_token stop) -> AsyncTasks::Continuation {
+                        auto alive = [&] { return ticket == current.load() && !stop.stop_requested(); };
+                        auto songs = SearchBackfill::find(client, words, found, limit, alive);
+                        if (songs.empty()) {
+                            return nullptr;
+                        }
+                        return [ticket, &current, done, songs = std::move(songs)] {
+                            if (ticket == current.load()) {
+                                done(songs);
+                            }
+                        };
+                    },
+                    [](const std::string&) -> AsyncTasks::Continuation { return nullptr; });
+        }
+
+        void merge(std::vector<Song>& songs, const std::vector<SearchBackfill::Match>& found, std::uint64_t session) {
+            for (const SearchBackfill::Match& match : found) {
+                if (std::any_of(songs.begin(), songs.end(),
+                                [&](const Song& song) { return song.id == match.song.song_id; })) {
+                    continue;
+                }
+                Song track = songOf(match.song, session);
+                track.sourceType = "search";
+                songs.insert(songs.begin() + (std::ptrdiff_t) std::min(match.rank, songs.size()), std::move(track));
+            }
+        }
+
         void fetch(const std::string& text, SearchType type, int limit, int ticket) {
             MusicApi::request<TypedSearchResult>(
                     [text, type, limit](MusicApi::Client& client) { return client.search_typed(text, type, limit); },
-                    [type, ticket, session = MusicApi::sessionId()](MusicApi::Result<TypedSearchResult> result) {
+                    [text, type, limit, ticket, session = MusicApi::sessionId()](MusicApi::Result<TypedSearchResult> result) {
                         if (ticket != serial) {
                             return;
                         }
@@ -152,6 +189,12 @@ namespace MusicSearch {
                             return;
                         }
                         fill(type, *result, session);
+                        if (type == SearchType::Song) {
+                            backfill(text, std::move(result->songs), (size_t) limit, serial,
+                                     [session](const std::vector<SearchBackfill::Match>& found) {
+                                         merge(shown.songs, found, session);
+                                     });
+                        }
                     });
         }
 
@@ -281,9 +324,10 @@ namespace MusicSearch {
 
     namespace {
         constexpr int PAGE_SIZE = 30;
+        constexpr size_t BACKFILL_LIMIT = 20;
 
         std::string detailText;
-        int detailSerial = 0;
+        std::atomic<int> detailSerial = 0;
         Listing listings[KIND_COUNT];
         BestMatch bestMatch;
 
@@ -559,7 +603,12 @@ namespace MusicSearch {
                             case Kind::Voices: received = voicesOf(found->raw_json, page); break;
                         }
                         bool more = found->has_more && received > 0;
-                        return [kind, ticket, page = std::move(page), received, more]() mutable {
+                        std::vector<b_music_base_ncm::MusicDetail> songs;
+                        if (kind == Kind::Songs && offset == 0) {
+                            songs = std::move(found->songs);
+                        }
+                        return [kind, ticket, offset, words, session, page = std::move(page), songs = std::move(songs),
+                                received, more]() mutable {
                             if (ticket != detailSerial) {
                                 return;
                             }
@@ -568,6 +617,12 @@ namespace MusicSearch {
                             state.offset += (int) received;
                             state.more = more;
                             append(kind, state, page);
+                            if (kind == Kind::Songs && offset == 0) {
+                                backfill(words, std::move(songs), BACKFILL_LIMIT, detailSerial,
+                                         [session](const std::vector<SearchBackfill::Match>& found) {
+                                             merge(listings[(int) Kind::Songs].songs, found, session);
+                                         });
+                            }
                         };
                     },
                     [kind, ticket](const std::string&) -> AsyncTasks::Continuation {

@@ -19,8 +19,9 @@ namespace PlaybackSource {
         bool enabled = true;
     };
 
-    using Sources = std::array<Source, 3>;
+    using Sources = std::array<Source, 4>;
     inline constexpr Sources DEFAULT_SOURCES = {{
+            {Provider::Bodian, "bodian", "波点音乐"},
             {Provider::Kuwo, "kuwo", "酷我"},
             {Provider::GdStudio, "gdstudio", "GDStudio"},
             {Provider::Toubiec, "toubiec", "Toubiec"},

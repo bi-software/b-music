@@ -72,6 +72,12 @@ namespace PlaybackSource {
                 ++next;
             }
         }
+        if (next == sources.begin()) {
+            return;
+        }
+        bool active = std::any_of(sources.begin(), next, [](const Source& source) { return source.enabled; });
+        std::for_each(next, sources.end(), [active](Source& source) { source.enabled = active; });
+        std::rotate(sources.begin(), next, sources.end());
     }
 
     void Options::save() const {
