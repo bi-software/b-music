@@ -64,16 +64,12 @@ namespace TaskbarLyrics {
                 revision = version;
                 loaded = true;
             }
-            if (entries.empty()) {
-                return {};
-            }
-
-            // Hold the first or most recent sung line through intros, interludes and outros.
+            // Show song info until the first sung line, then hold the last line through gaps.
             auto next = std::upper_bound(entries.begin(), entries.end(), ms, [&](double time, size_t index) {
                 return time < lines[index].start;
             });
             if (next == entries.begin()) {
-                ++next;
+                return {};
             }
             const auto& line = lines[*std::prev(next)];
             const auto* following = next == entries.end() ? nullptr : &lines[*next];

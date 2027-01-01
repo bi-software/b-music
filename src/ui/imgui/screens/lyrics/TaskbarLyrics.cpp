@@ -463,13 +463,14 @@ namespace TaskbarLyrics {
             f.song = song.id;
             f.info.text = {song.name, song.artists};
             Cue cue;
-            if (Lyrics::state() == Lyrics::State::Ready && Lyrics::song() == song.id && Lyrics::synced()) {
+            auto state = Lyrics::state();
+            if (state == Lyrics::State::Ready && Lyrics::song() == song.id && Lyrics::synced()) {
                 cue = timeline.at(song.id, Lyrics::revision(), Lyrics::lines(), ms);
             }
             moving = false;
             f.rows = cue.line ? lyrics(cue, l, ms, advancing) : f.info;
             bool sameSong = previous.song == song.id && (song.id != 0 || previous.info.text == f.info.text);
-            if (!cue.line && sameSong && previous.rows.timed) {
+            if (state == Lyrics::State::Loading && sameSong && previous.rows.timed && ms >= previous.rows.start) {
                 f.rows = previous.rows;
             }
             if (!sameSong || f.rows.start != previous.rows.start || f.rows.timed != previous.rows.timed ||
