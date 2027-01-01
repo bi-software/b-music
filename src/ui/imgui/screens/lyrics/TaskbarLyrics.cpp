@@ -86,7 +86,7 @@ namespace TaskbarLyrics {
             bool light, scroll;
             unsigned fonts, cover;
             int hot, down;
-            float reveal, play, slide;
+            float reveal, play, slide, left;
             bool operator==(const Frame&) const = default;
         };
         Frame previous = {};
@@ -246,16 +246,32 @@ namespace TaskbarLyrics {
             float button(int i) const { return textX + i * (side + 4); }
         };
 
-        int updateInput(const Layout& l, float dt, float normal, float expanded) {
+        void updateLayout(Layout& l, Frame& f, float dt) {
+            auto extent = [&](const Rows& rows, bool hover = false) {
+                float first = UiFont::width(rows.text[0], hover ? UiFont::BOLD : UiFont::MEDIUM, l.font);
+                float second = UiFont::width(rows.text[1], UiFont::MEDIUM, l.secondary);
+                float text = std::max({placement.alignRight ? 0.0f : 88.0f, first, second});
+                return std::min(l.width, l.textX + (hover ? l.travel : 0) + text + 8);
+            };
+            float normal = extent(f.rows);
+            if (placement.alignRight && f.slide < 1) {
+                normal = std::lerp(extent(outgoing), normal, f.slide);
+            }
+            float expanded = extent(f.info, true);
             const RECT& slot = placement.slot;
             POINT mouse = {};
             bool located = GetCursorPos(&mouse);
             lastMouse = mouse;
-            float x = (mouse.x - slot.left) / l.scale;
+            float x = (placement.alignRight ? slot.right - 1 - mouse.x : mouse.x - slot.left) / l.scale;
             bool inside = located && PtInRect(&slot, mouse) && x < std::max(normal, hoverWidth) &&
                     TaskbarLayout::contains(placement.bar, mouse, window);
             hoverWidth = inside || pressed >= 0 ? std::max({hoverWidth, normal, expanded}) : 0;
             reveal.step(hoverWidth > 0 ? 1.0f : 0.0f, dt);
+            f.reveal = reveal.value;
+            if (placement.alignRight) {
+                f.left = l.width - std::lerp(normal, expanded, f.reveal);
+                l.textX += f.left;
+            }
             for (int i = 0; i < 3; ++i) {
                 if (reveal.value < 0.85f || (!inside && pressed < 0)) {
                     buttons[i] = {};
@@ -266,26 +282,27 @@ namespace TaskbarLyrics {
                 LONG size = std::lround(l.side * l.scale);
                 buttons[i] = {left, top, left + size, top + size};
             }
-            int over = inside ? hit(mouse) : -1;
+            f.hot = inside ? hit(mouse) : -1;
             LONG_PTR style = GetWindowLongPtrW(window, GWL_EXSTYLE);
-            bool through = over < 0 && pressed < 0;
+            bool through = f.hot < 0 && pressed < 0;
             if (through != ((style & WS_EX_TRANSPARENT) != 0)) {
                 SetWindowLongPtrW(window, GWL_EXSTYLE, through ? style | WS_EX_TRANSPARENT : style & ~WS_EX_TRANSPARENT);
             }
-            return over;
         }
 
         void controls(const Frame& f, const Layout& l, uint32_t ink) {
             float k = l.scale;
             float s = l.side;
             float y = l.top;
+            ImVec2 coverMin(f.left * k, y * k);
+            ImVec2 coverMax((f.left + s) * k, (y + s) * k);
             if (f.cover) {
-                list->AddImageRounded(ImTextureRef((ImTextureID) f.cover), {0, y * k}, {s * k, (y + s) * k},
+                list->AddImageRounded(ImTextureRef((ImTextureID) f.cover), coverMin, coverMax,
                                       {0, 0}, {1, 1}, IM_COL32_WHITE, 6 * k);
             } else {
                 ImU32 tile = f.light ? IM_COL32(0, 0, 0, 24) : IM_COL32(255, 255, 255, 32);
-                list->AddRectFilled({0, y * k}, {s * k, (y + s) * k}, tile, 6 * k);
-                SvgIcon::draw(SvgIcon::Shape::AudioLines, s / 2, l.height / 2, s * 0.6f, ink);
+                list->AddRectFilled(coverMin, coverMax, tile, 6 * k);
+                SvgIcon::draw(SvgIcon::Shape::AudioLines, f.left + s / 2, l.height / 2, s * 0.6f, ink);
             }
             if (f.reveal <= 0) {
                 return;
@@ -464,12 +481,7 @@ namespace TaskbarLyrics {
             turn = std::min(1.0f, turn + dt / SCROLL_SECONDS);
             float remaining = 1 - turn;
             f.slide = 1 - remaining * remaining * remaining * (1 + 3 * turn);
-            auto extent = [&](const Rows& rows) {
-                return std::max({88.0f, UiFont::width(rows.text[0], UiFont::MEDIUM, l.font),
-                                 UiFont::width(rows.text[1], UiFont::MEDIUM, l.secondary)}) + l.textX + 10;
-            };
-            f.hot = updateInput(l, dt, extent(f.rows), extent(f.info) + l.travel);
-            f.reveal = reveal.value;
+            updateLayout(l, f, dt);
             moving |= turn < 1 || play.velocity != 0 || reveal.velocity != 0;
             if (f == previous && IsWindowVisible(window)) {
                 RECT current = {};
@@ -550,7 +562,7 @@ namespace TaskbarLyrics {
         }
         static HWND lastFront = nullptr;
         HWND front = GetForegroundWindow();
-        if (front != lastFront && placement.tray) {
+        if (front != lastFront && placement.alignRight) {
             // Let Explorer finish animating a newly launched application's button.
             nextQuery = std::min(nextQuery, now + 400ms);
         }

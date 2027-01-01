@@ -19,9 +19,11 @@ namespace TaskbarLayout {
         RECT slot = {};
         UINT dpi = 96;
         bool light = false;
+        bool alignRight = false;
 
         bool operator==(const Placement& other) const {
             return bar == other.bar && tray == other.tray && dpi == other.dpi && light == other.light &&
+                    alignRight == other.alignRight &&
                     EqualRect(&bounds, &other.bounds) && EqualRect(&trayBounds, &other.trayBounds) &&
                     EqualRect(&slot, &other.slot);
         }

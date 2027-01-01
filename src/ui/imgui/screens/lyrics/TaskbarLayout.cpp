@@ -85,17 +85,17 @@ namespace TaskbarLayout {
         if (occupied.empty()) {
             return {};
         }
-        const bool alignRight = iconsOnLeft(bar);
+        result.alignRight = iconsOnLeft(bar);
         HWND tray = FindWindowExW(bar, nullptr, L"TrayNotifyWnd", nullptr);
         RECT rect = {};
         if (tray && GetWindowRect(tray, &rect)) {
             occupied.push_back(rect);
-            if (alignRight) {
+            if (result.alignRight) {
                 result.tray = tray;
                 result.trayBounds = rect;
             }
         }
-        result.slot = findSlot(result.bounds, std::move(occupied), result.dpi, alignRight);
+        result.slot = findSlot(result.bounds, std::move(occupied), result.dpi, result.alignRight);
         DWORD light = 0;
         DWORD size = sizeof(light);
         RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
