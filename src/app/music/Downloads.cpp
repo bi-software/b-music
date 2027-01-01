@@ -10,6 +10,7 @@
 #include "app/music/SongRights.h"
 #include "app/player/Player.h"
 #include "app/system/Config.h"
+#include "app/system/Json.h"
 #include "app/system/Notices.h"
 #include "app/system/Platform.h"
 #include "app/system/ProxyHttp.h"
@@ -17,6 +18,7 @@
 #include "app/system/TaskThreads.h"
 #include "app/system/Text.h"
 
+#include <core/lyric/lyric.hpp>
 #include <core/network/ca_bundle.hpp>
 #include <curl/curl.h>
 #include <nlohmann/json.hpp>
@@ -24,6 +26,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -501,6 +504,29 @@ namespace Downloads {
             return count;
         }
 
+        struct ResolvedDownload {
+            b_music_base_ncm::PlayUrlInfo audio;
+            std::string lyrics;
+        };
+
+        std::string formatLrc(const b_music_base_ncm::LyricResult& raw, LyricMode mode) {
+            std::string lrc;
+            for (const auto& line : b_music_base_ncm::lyric::parse_lyric(raw, {.prefer_line_lyrics = true})) {
+                if (line.unsynced || line.time < 0 || line.original_lyric.empty()) {
+                    continue;
+                }
+                char stamp[24];
+                std::snprintf(stamp, sizeof(stamp), "[%02d:%02d.%03d]", line.time / 60000, line.time / 1000 % 60,
+                              line.time % 1000);
+                lrc += stamp + line.original_lyric + "\n";
+                if (mode == LyricMode::Bilingual && !line.translated_lyric.empty() &&
+                    line.translated_lyric != line.original_lyric) {
+                    lrc += stamp + line.translated_lyric + "\n";
+                }
+            }
+            return lrc;
+        }
+
         void begin(Task& task) {
             task.state = State::Resolving;
             task.error.clear();
@@ -511,11 +537,19 @@ namespace Downloads {
             auto options = Player::sourceOptions();
             auto level = (b_music_base_ncm::AudioLevel) task.quality;
             int serial = generation;
-            MusicApi::request<b_music_base_ncm::PlayUrlInfo>(
-                    [song, level, options](MusicApi::Client& client) {
-                        return PlaybackSource::resolveDownload(client, song, level, options);
+            MusicApi::request<ResolvedDownload>(
+                    [song, level, options, mode = lyricMode()](MusicApi::Client& client)
+                            -> MusicApi::Result<ResolvedDownload> {
+                        BMN_TRY_ASSIGN(auto audio, PlaybackSource::resolveDownload(client, song, level, options));
+                        ResolvedDownload download{std::move(audio), {}};
+                        if (mode != LyricMode::None) {
+                            if (auto raw = client.get_lyric(song.song_id)) {
+                                download.lyrics = formatLrc(*raw, mode);
+                            }
+                        }
+                        return download;
                     },
-                    [id, serial](MusicApi::Result<b_music_base_ncm::PlayUrlInfo> result) {
+                    [id, serial](MusicApi::Result<ResolvedDownload> result) {
                         if (serial != generation) {
                             return;
                         }
@@ -540,21 +574,22 @@ namespace Downloads {
                             return;
                         }
                         const auto& options = Player::sourceOptions();
-                        const auto* source = options.find(result->source);
-                        if (source && !options.allows(result->source)) {
+                        auto& audio = result->audio;
+                        const auto* source = options.find(audio.source);
+                        if (source && !options.allows(audio.source)) {
                             task->state = State::Queued;
                             tasksRevision++;
                             return;
                         }
-                        task->quality = qualityOf(result->level, task->quality);
-                        task->total = result->size;
+                        task->quality = qualityOf(audio.level, task->quality);
+                        task->total = audio.size;
                         task->state = State::Running;
                         tasksRevision++;
                         auto progress = std::make_shared<Progress>();
                         if (source) {
                             progress->sourceName = source->name;
                         }
-                        progress->total.store(result->size);
+                        progress->total.store(audio.size);
                         active[id] = progress;
                         lastBytes[id] = 0;
                         AudioTags::Info info;
@@ -564,13 +599,15 @@ namespace Downloads {
                             info.artists.push_back(task->song.artists);
                         }
                         info.album = task->song.album;
-                        std::string extension = extensionOf(*result);
-                        info.comment = NcmFile::describe(task->song, extension == "flac" ? "flac" : "mp3", result->br);
+                        info.lyrics = std::move(result->lyrics);
+                        std::string extension = extensionOf(audio);
+                        info.comment = NcmFile::describe(task->song, extension == "flac" ? "flac" : "mp3", audio.br);
                         std::filesystem::path path = target(task->song, extension);
                         if (!threads) {
                             threads = std::make_unique<TaskThreads>();
                         }
-                        threads->start([progress, url = result->url, path, info, cover = task->song.cover]() mutable {
+                        threads->start([progress, url = std::move(audio.url), path, info = std::move(info),
+                                        cover = task->song.cover]() mutable {
                             transfer(std::move(progress), std::move(url), std::move(path), std::move(info),
                                      std::move(cover));
                         });
@@ -775,6 +812,19 @@ namespace Downloads {
 
     void setGrouping(Grouping value) {
         Config::data()["downloadGrouping"] = (int) value;
+        Config::save();
+    }
+
+    LyricMode lyricMode() {
+        int value = Json::integer(Config::data(), "downloadLyrics", (int) LyricMode::Bilingual);
+        if (value < (int) LyricMode::Original || value > (int) LyricMode::None) {
+            return LyricMode::Bilingual;
+        }
+        return (LyricMode) value;
+    }
+
+    void setLyricMode(LyricMode value) {
+        Config::data()["downloadLyrics"] = (int) value;
         Config::save();
     }
 

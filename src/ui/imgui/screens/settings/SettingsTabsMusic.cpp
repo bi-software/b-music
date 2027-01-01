@@ -490,6 +490,17 @@ namespace SettingsScreen::detail {
                                      "settings#downloadQuality", "下载音质", "下载 音质 码率 download quality",
                                      [](float y, bool blocked, float w) { qualitySelect(true, y, blocked, w); }),
                              Row::select(
+                                     "settings#downloadLyrics", "歌词嵌入",
+                                     [] {
+                                         return ModeBinding::mapped<Downloads::LyricMode>(
+                                                 "settings#downloadLyrics", [] { return Downloads::lyricMode(); },
+                                                 [](Downloads::LyricMode value) { Downloads::setLyricMode(value); },
+                                                 {{Downloads::LyricMode::Original, "单语"},
+                                                  {Downloads::LyricMode::Bilingual, "双语"},
+                                                  {Downloads::LyricMode::None, "无"}});
+                                     },
+                                     "下载 歌词 嵌入 单语 双语 原文 翻译 lyrics lrc"),
+                             Row::select(
                                      "settings#downloadNaming", "音乐命名格式",
                                      [] {
                                          return ModeBinding::mapped<Downloads::Naming>(
