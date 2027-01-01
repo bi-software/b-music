@@ -390,6 +390,7 @@ namespace UiFont {
     ImFont* baseFonts[FAMILY_COUNT] = {};
     std::unordered_map<long long, int> fallbackCache;
     static int emojiFamily = -1;
+    static int japaneseFamily = -1;
     bool loaded = false;
     bool raw = false;
     bool shadow = false;
@@ -471,7 +472,7 @@ namespace UiFont {
         std::vector<std::string> fontProblems;
         std::unordered_map<ImFont*, float> fontScales;
         std::unordered_map<std::string, std::string> fitted;
-        constexpr int LYRIC_FAMILIES[LYRIC_SLOTS] = {SCROLL_LYRIC, MOTION_LYRIC, DESKTOP_LYRIC, PREVIEW};
+        constexpr int LYRIC_FAMILIES[LYRIC_SLOTS] = {SCROLL_LYRIC, MOTION_LYRIC, DESKTOP_LYRIC, TASKBAR_LYRIC, PREVIEW};
         Loaded lyricSlots[LYRIC_SLOTS];
         LyricFont lyricActive[LYRIC_SLOTS];
         LyricFont lyricWanted[LYRIC_SLOTS];
@@ -700,6 +701,7 @@ namespace UiFont {
                 fromMemory(EmbeddedFonts::digitFont, EmbeddedFonts::digitFontSize, "BarlowCondensed-SemiBold.ttf");
         fallbackCount = 0;
         emojiFamily = -1;
+        japaneseFamily = -1;
         for (const std::string& spec : fallbackFonts) {
             if (fallbackCount >= MAX_FALLBACKS) {
                 break;
@@ -711,6 +713,9 @@ namespace UiFont {
             if (font != nullptr) {
                 if (emoji) {
                     emojiFamily = FALLBACK + fallbackCount;
+                }
+                if (name == "meiryo.ttc" || (japaneseFamily < 0 && name == "yugothm.ttc")) {
+                    japaneseFamily = FALLBACK + fallbackCount;
                 }
                 baseFonts[FALLBACK + fallbackCount++] = font;
             }
@@ -776,6 +781,7 @@ namespace UiFont {
             case MOTION_LYRIC: return lyricSlots[LYRIC_MOTION].font != nullptr ? MOTION_LYRIC : SERIF;
             case MOTION_NOTE: return lyricSlots[LYRIC_MOTION].font != nullptr ? MOTION_NOTE : MEDIUM;
             case DESKTOP_LYRIC: return lyricSlots[LYRIC_DESKTOP].font != nullptr ? DESKTOP_LYRIC : STRONG;
+            case TASKBAR_LYRIC: return lyricSlots[LYRIC_TASKBAR].font != nullptr ? TASKBAR_LYRIC : MEDIUM;
             case PREVIEW: return lyricSlots[LYRIC_PREVIEW].font != nullptr ? PREVIEW : MEDIUM;
             default: return family;
         }
@@ -1966,6 +1972,24 @@ namespace UiFont {
 
     bool lyricFontLoaded(int slot) {
         return slot >= 0 && slot < LYRIC_SLOTS && lyricSlots[slot].font != nullptr;
+    }
+
+    int taskbarFamily(const std::string& text) {
+        if (lyricFontLoaded(LYRIC_TASKBAR)) {
+            return TASKBAR_LYRIC;
+        }
+        if (japaneseFamily < 0 || text.find('\xE3') == std::string::npos) {
+            return MEDIUM;
+        }
+        // Keep kana and kanji on the same face without losing fallback for unsupported glyphs.
+        bool kana = false;
+        for (char32_t c : Ui::decode(text)) {
+            if (!canDisplay(baseFonts[japaneseFamily], c)) {
+                return MEDIUM;
+            }
+            kana |= c >= 0x3041 && c <= 0x30FF;
+        }
+        return kana ? japaneseFamily : MEDIUM;
     }
 
     unsigned lyricGeneration(int slot) {

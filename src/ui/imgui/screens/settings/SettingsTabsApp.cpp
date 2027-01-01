@@ -18,6 +18,7 @@
 #include "ui/imgui/panel/UiTheme.h"
 #include "ui/imgui/panel/UiWidgets.h"
 #include "ui/imgui/screens/lyrics/DesktopLyrics.h"
+#include "ui/imgui/screens/lyrics/LyricFonts.h"
 #include "ui/imgui/screens/lyrics/LyricsTools.h"
 #include "ui/imgui/screens/lyrics/TaskbarLyrics.h"
 #include "ui/imgui/screens/player/MiniLyrics.h"
@@ -704,6 +705,7 @@ namespace SettingsScreen::detail {
                            "任务栏 宽度 长度 width"),
                     select("settings#taskbarFontSize", "歌词字号", &Options::fontSize,
                            {{12, "小"}, {14, "标准"}, {16, "大"}}, "任务栏 字体 大小 font size"),
+                    Row::font("settings#taskbarFont", "任务栏歌词字体", UiFont::LYRIC_TASKBAR, "字体 字形 font"),
                     select("settings#taskbarOpacity", "文字不透明度", &Options::opacity, std::move(opacity),
                            "任务栏 歌词 透明度 opacity"),
                     Row::custom("settings#taskbarColor", "任务栏歌词颜色", "已播 未播 高亮 配色 color",
@@ -715,7 +717,10 @@ namespace SettingsScreen::detail {
                     toggle("settings#taskbarControls", "悬停时显示播放控制", &Options::controls,
                            "任务栏 鼠标 暂停 上一首 下一首 hover controls"),
                     Row::action("settings#taskbarReset", "恢复任务栏歌词默认设置", "恢复", Icon::REFRESH,
-                                [] { TaskbarLyrics::setOptions({}); }, "重置 还原 reset"),
+                                [] {
+                                    TaskbarLyrics::setOptions({});
+                                    LyricFonts::set(UiFont::LYRIC_TASKBAR, {});
+                                }, "重置 还原 reset"),
             };
         }
 #endif

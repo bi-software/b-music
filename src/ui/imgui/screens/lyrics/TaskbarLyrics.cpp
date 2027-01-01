@@ -109,11 +109,16 @@ namespace TaskbarLyrics {
 
         struct Rows {
             std::array<std::string, 2> text;
+            int family[2] = {UiFont::MEDIUM, UiFont::MEDIUM};
             int start = 0;
             int previewStart = -1;
             float scroll[2] = {};
             float highlight = -1;
             bool timed = false;
+            int font(int i, bool hover) const {
+                return hover && i == 0 && family[i] == UiFont::MEDIUM ? UiFont::BOLD : family[i];
+            }
+
             bool operator==(const Rows&) const = default;
         };
 
@@ -133,7 +138,7 @@ namespace TaskbarLyrics {
             int width, height;
             UINT dpi;
             bool light, scroll;
-            unsigned fonts, cover;
+            unsigned fonts, lyricFont, cover;
             int hot, down;
             float reveal, play, slide, left;
             bool operator==(const Frame&) const = default;
@@ -257,7 +262,7 @@ namespace TaskbarLyrics {
             });
         }
 
-        float wordEdge(const Cue& cue, double ms, float size) {
+        float wordEdge(const Cue& cue, double ms, int family, float size) {
             const auto& line = *cue.line;
             float edge = 0;
             for (size_t i = 0; i < line.words.size(); ++i) {
@@ -272,7 +277,7 @@ namespace TaskbarLyrics {
                     duration = untilNext;
                 }
                 float done = duration > 0 ? (float) std::min(1.0, (ms - word.start) / duration) : 1.0f;
-                edge += UiFont::width(word.text, UiFont::MEDIUM, size) * done;
+                edge += UiFont::width(word.text, family, size) * done;
             }
             return edge;
         }
@@ -297,8 +302,8 @@ namespace TaskbarLyrics {
 
         void updateLayout(Layout& l, Frame& f, float dt) {
             auto extent = [&](const Rows& rows, bool hover = false) {
-                float first = UiFont::width(rows.text[0], hover ? UiFont::BOLD : UiFont::MEDIUM, l.font);
-                float second = UiFont::width(rows.text[1], UiFont::MEDIUM, l.secondary);
+                float first = UiFont::width(rows.text[0], rows.font(0, hover), l.font);
+                float second = UiFont::width(rows.text[1], rows.family[1], l.secondary);
                 float text = std::max({placement.alignRight ? 0.0f : 88.0f, first, second});
                 return std::min(l.width, l.textX + (hover ? l.travel : 0) + text + 8);
             };
@@ -390,7 +395,7 @@ namespace TaskbarLyrics {
             uint32_t muted = ColorMath::withAlpha(settings.unplayed ? settings.unplayed : defaultColor(), 128);
             uint32_t ink = UiRender::mix(muted, primary, emphasis);
             float size = i == 0 ? l.font : l.secondary;
-            int family = hover && i == 0 ? UiFont::BOLD : UiFont::MEDIUM;
+            int family = rows.font(i, hover);
             float row = l.height / 2;
             float base = UiFont::lineBaseline(y, row, family, size);
             float start = x - rows.scroll[i];
@@ -474,15 +479,16 @@ namespace TaskbarLyrics {
             for (int i = 0; i < 2; ++i) {
                 auto& text = rows.text[i];
                 std::replace_if(text.begin(), text.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');
+                rows.family[i] = UiFont::taskbarFamily(text);
                 if (cue.preview && i == 1) {
                     continue;
                 }
                 float size = i == 0 ? l.font : l.secondary;
-                float width = UiFont::width(text, UiFont::MEDIUM, size);
+                float width = UiFont::width(text, rows.family[i], size);
                 float overflow = std::max(0.0f, width - room);
                 float offset = overflow * std::clamp((p - 0.12f) / 0.76f, 0.0f, 1.0f);
                 if (i == 0 && options().highlight && !line.words.empty() && width > 0) {
-                    float edge = wordEdge(cue, ms, size);
+                    float edge = wordEdge(cue, ms, rows.family[i], size);
                     rows.highlight = std::clamp(edge / width, 0.0f, 1.0f) * (width + size * FEATHER_EM);
                     offset = std::clamp(edge - room * 0.55f, 0.0f, overflow);
                 }
@@ -510,6 +516,7 @@ namespace TaskbarLyrics {
             f.height = h;
             f.dpi = placement.dpi;
             f.fonts = UiFont::generation();
+            f.lyricFont = UiFont::lyricGeneration(UiFont::LYRIC_TASKBAR);
             if (f.settings.cover) {
                 f.cover = Covers::texture(song.cover, (int) std::ceil(l.side * l.scale));
             }
@@ -518,6 +525,8 @@ namespace TaskbarLyrics {
             f.down = pressed;
             f.song = song.id;
             f.info.text = {song.name, song.artists};
+            f.info.family[0] = UiFont::taskbarFamily(song.name);
+            f.info.family[1] = UiFont::taskbarFamily(song.artists);
             Cue cue;
             auto state = Lyrics::state();
             if (state == Lyrics::State::Ready && Lyrics::song() == song.id && Lyrics::synced()) {
