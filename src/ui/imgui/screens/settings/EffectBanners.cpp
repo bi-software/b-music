@@ -157,12 +157,12 @@ namespace EffectBanners {
             return hovered && NewUi::click(x, y, PILL_W, PILL_H);
         }
 
-        void heading(const char* title, const char* logo, float logoW, float logoH, uint32_t tint,
-                     const std::string& brief, float x, float y, float room, uint32_t ink, bool light) {
+        void heading(const char* title, Account::Membership tier, const char* logo, float logoW, float logoH,
+                     uint32_t tint, const std::string& brief, float x, float y, float room, uint32_t ink, bool light) {
             UiRender::textY(title, x, y + 15.0f, 22.0f, ink, UiFont::BOLD, TITLE_SIZE);
             float cursor = x + UiFont::width(title, UiFont::BOLD, TITLE_SIZE) + 6.0f;
             artwork(logo, cursor, y + 26.0f - logoH * 0.5f, logoW, logoH, 0.0f, tint);
-            Page::memberMark(Page::MemberTier::Svip, cursor + logoW + 5.0f, y + 26.0f, light);
+            Page::memberMark(tier, cursor + logoW + 5.0f, y + 26.0f, light);
             std::string line = UiFont::fitEnd(brief, UiFont::MEDIUM, UiWidgets::TEXT_SMALL, room);
             UiRender::textY(line, x, y + 39.0f, 20.0f, faded(ink, 0.8f), UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
         }
@@ -191,8 +191,8 @@ namespace EffectBanners {
             } else if (live && tuning.song > 0 && tuning.emotion < 0) {
                 brief = "这首歌没有情绪数据，暂不调音";
             }
-            heading(SoundEffects::EMOTION_NAME, MOOD_LOGO, 49.0f, 20.0f, ink, brief, x + PAD, y,
-                    w - PAD * 2.0f - ART_W, ink, pale);
+            heading(SoundEffects::EMOTION_NAME, SoundEffects::list().emotionTier, MOOD_LOGO, 49.0f, 20.0f, ink, brief,
+                    x + PAD, y, w - PAD * 2.0f - ART_W, ink, pale);
             if (pill("eq#mood", live ? "取消" : "立即使用", x + PAD, y + 72.0f, WHITE, 0xFF3A2468, false, inside)) {
                 toggle(SoundEffects::EMOTION);
             }
@@ -278,8 +278,9 @@ namespace EffectBanners {
             if (live && !tuning.brief.empty()) {
                 brief = tuning.brief.starts_with("调音") ? tuning.brief : "这首歌" + tuning.brief;
             }
-            heading(SoundEffects::MASTER_NAME, light ? MASTER_LOGO.light : MASTER_LOGO.dark, 62.0f, 23.0f, WHITE, brief,
-                    x + PAD, y, w - PAD * 2.0f - ART_W, ink, light);
+            heading(SoundEffects::MASTER_NAME, SoundEffects::list().masterTier,
+                    light ? MASTER_LOGO.light : MASTER_LOGO.dark, 62.0f, 23.0f, WHITE, brief, x + PAD, y,
+                    w - PAD * 2.0f - ART_W, ink, light);
             float pillY = y + 72.0f;
             uint32_t fill = light ? 0xFFFFFAE8 : ink;
             if (pill("eq#master", live ? "取消" : "立即使用", x + PAD, pillY, fill, light ? 0xFF64460C : 0xFF131319,
@@ -316,6 +317,15 @@ namespace EffectBanners {
         moodVisible = EmotionPresets::installed();
         page = !moodVisible || SoundEffects::selected() == SoundEffects::MASTER ? Master : Mood;
         UiState::put("eq#banner", (float) page);
+    }
+
+    const char* title() {
+        const auto& list = SoundEffects::list();
+        if (!moodVisible || list.emotionTier == list.masterTier) {
+            if (list.masterTier == Account::Membership::Svip) return "SVIP 尊享音效";
+            if (list.masterTier == Account::Membership::Vip) return "VIP 尊享音效";
+        }
+        return "智能调音";
     }
 
     void draw(float x, float y, float w, bool inside) {

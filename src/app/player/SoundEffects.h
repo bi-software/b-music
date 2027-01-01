@@ -1,5 +1,7 @@
 #pragma once
 
+#include "app/music/Account.h"
+
 #include <core/audio/effects.hpp>
 #include <core/base/types.hpp>
 
@@ -14,7 +16,6 @@ namespace SoundEffects {
 
     constexpr std::int64_t MASTER = 201;
     constexpr std::int64_t EMOTION = 202;
-    constexpr int SVIP = 15;
     constexpr const char* MASTER_NAME = "AI调音大师";
     constexpr const char* EMOTION_NAME = "情绪调音师";
 
@@ -29,9 +30,12 @@ namespace SoundEffects {
         std::vector<Item> items;
         bool loading = false;
         std::string problem;
+        Account::Membership masterTier = Account::Membership::Unknown;
+        Account::Membership emotionTier = Account::Membership::Unknown;
     };
 
     const List& list();
+    Account::Membership requiredMembership(const Item& item);
     void load();
     bool available();
     bool enabled();

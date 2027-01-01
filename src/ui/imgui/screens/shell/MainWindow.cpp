@@ -632,7 +632,8 @@ namespace MainWindow {
                                                     : std::string("未登录");
             name = UiFont::fitEnd(name, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL, CHIP_NAME_MAX);
             float nameW = UiFont::width(name, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
-            float badgeW = Account::signedIn() ? AccountPage::badgeWidth(true) : 0.0f;
+            auto badge = ::Page::memberBadge(profile);
+            float badgeW = badge.width(true);
             float w = CHIP_PAD + AVATAR_SIZE + 7.0f + nameW + (badgeW > 0.0f ? 6.0f + badgeW : 0.0f) + CHIP_PAD + 4.0f;
             float h = BUTTON_SIZE;
             float x = right - w;
@@ -669,7 +670,7 @@ namespace MainWindow {
                                UiRender::mix(barIdle(), barInk(), response),
                                UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
             if (badgeW > 0.0f) {
-                AccountPage::badge(avatarX + AVATAR_SIZE + 7.0f + nameW + 6.0f, y + h * 0.5f, true);
+                badge.draw(avatarX + AVATAR_SIZE + 7.0f + nameW + 6.0f, y + h * 0.5f, true);
             }
             if (hovered) {
                 UiCursor::hand();

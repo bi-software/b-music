@@ -5,6 +5,11 @@
 #include <utility>
 #include <vector>
 
+namespace Account {
+    enum class Membership;
+    struct Profile;
+}
+
 namespace Page {
 
     constexpr float GUTTER = 28.0f;
@@ -37,18 +42,18 @@ namespace Page {
     float columnLeft();
     float columnWidth();
 
-    enum class MemberTier { None, Vip, Svip };
-
-    float memberMarkWidth(MemberTier tier);
-    void memberMark(MemberTier tier, float x, float centerY, bool light);
+    float memberMarkWidth(Account::Membership tier);
+    void memberMark(Account::Membership tier, float x, float centerY, bool light);
 
     struct MemberBadge {
-        MemberTier tier = MemberTier::None;
+        Account::Membership tier{};
         std::string level;
 
         float width(bool compact) const;
         void draw(float x, float centerY, bool compact) const;
     };
+
+    MemberBadge memberBadge(const Account::Profile& profile);
 
     void centredText(const std::string& text, float cx, float y, float h, uint32_t color, float size);
     void title(const std::string& text, float x, float y);

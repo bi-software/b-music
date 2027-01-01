@@ -108,16 +108,6 @@ namespace AccountPage {
         Layer layer;
         bool registered = false;
 
-        Page::MemberBadge badgeOf() {
-            const Account::Profile& profile = Account::profile();
-            std::string level = profile.vipLevel > 0 ? std::to_string(profile.vipLevel) : std::string();
-            switch (profile.membership) {
-                case Account::Membership::Svip: return {Page::MemberTier::Svip, level};
-                case Account::Membership::Vip: return {Page::MemberTier::Vip, level};
-                default: return {};
-            }
-        }
-
         std::string dateOf(std::int64_t ms) {
             std::time_t seconds = (std::time_t)(ms / 1000);
             std::tm local{};
@@ -389,9 +379,10 @@ namespace AccountPage {
                 UiWidgets::icon(Ui::glyph(Icon::CROWN), x + 22.0f, y + ROW_H * 0.5f, UiTheme::textMuted(), 11.0f);
             }
             float cursor = textStart(x);
-            if (badgeWidth(true) > 0.0f) {
-                badge(cursor, y + ROW_H * 0.5f, true);
-                cursor += badgeWidth(true) + 8.0f;
+            auto badge = Page::memberBadge(profile);
+            if (float width = badge.width(true); width > 0.0f) {
+                badge.draw(cursor, y + ROW_H * 0.5f, true);
+                cursor += width + 8.0f;
             }
             std::string status;
             switch (profile.membership) {
@@ -609,14 +600,6 @@ namespace AccountPage {
             UiRender::pivotX = savedPivotX;
             UiRender::pivotY = savedPivotY;
         }
-    }
-
-    float badgeWidth(bool compact) {
-        return badgeOf().width(compact);
-    }
-
-    void badge(float x, float centerY, bool compact) {
-        badgeOf().draw(x, centerY, compact);
     }
 
     void anchor(float right, float top) {

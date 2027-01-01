@@ -1,4 +1,5 @@
 #include "ui/imgui/screens/shell/Page.h"
+#include "app/music/Account.h"
 #include "ui/imgui/screens/music/SongSelection.h"
 #include "ui/imgui/panel/Icon.h"
 #include "ui/imgui/screens/shell/MainWindow.h"
@@ -40,14 +41,12 @@ namespace Page {
         constexpr float CROWN_TEXT = 10.0f;
         float occluder[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
-        const char* memberLabel(MemberTier tier) {
-            return tier == MemberTier::Svip ? "SVIP" : "VIP";
+        const char* memberLabel(Account::Membership tier) {
+            return tier == Account::Membership::Svip ? "SVIP" : "VIP";
         }
 
-        uint32_t drawVipPlate(float x, float y, float w, float h, float radius) {
-            UiRender::roundRectGradient(x, y, w, h, radius, UiRender::color(50, 44, 37), UiRender::color(20, 20, 23));
-            UiRender::outline(x, y, w, h, radius, UiRender::color(218, 172, 106, 165));
-            return UiRender::color(250, 214, 147);
+        bool activeMember(Account::Membership tier) {
+            return tier == Account::Membership::Vip || tier == Account::Membership::Svip;
         }
 
         float crownSize() {
@@ -233,30 +232,32 @@ namespace Page {
         UiRender::textY(text, x, y, ROW_H, UiTheme::textPrimary(), UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
     }
 
-    float memberMarkWidth(MemberTier tier) {
-        switch (tier) {
-            case MemberTier::Vip: return 14.0f;
-            case MemberTier::Svip: return 10.0f;
-            default: return 0.0f;
-        }
+    float memberMarkWidth(Account::Membership tier) {
+        return activeMember(tier) ? 10.0f : 0.0f;
     }
 
-    void memberMark(MemberTier tier, float x, float centerY, bool light) {
+    void memberMark(Account::Membership tier, float x, float centerY, bool light) {
         float w = memberMarkWidth(tier);
-        if (tier == MemberTier::Vip) {
-            auto star = SvgIcon::cell(x, centerY - w * 0.5f, w, 8.0f);
-            uint32_t gold = light ? UiRender::color(202, 147, 58) : UiRender::color(248, 204, 120);
-            SvgIcon::draw(SvgIcon::Shape::Sparkle, star.cx, star.cy, star.box, gold, true);
-            SvgIcon::draw(SvgIcon::Shape::Sparkle, star.cx, star.cy, star.icon, UiRender::color(23, 20, 18), true);
-        } else if (tier == MemberTier::Svip) {
+        if (tier == Account::Membership::Vip) {
+            uint32_t gold = light ? UiRender::color(162, 105, 18) : UiRender::color(248, 204, 120);
+            SvgIcon::draw(SvgIcon::Shape::VipSparkle, x + w * 0.5f, centerY, w, gold, true);
+        } else if (tier == Account::Membership::Svip) {
             uint32_t ink = light ? UiRender::color(179, 134, 50, 235) : UiRender::color(226, 195, 132, 235);
             SvgIcon::draw(SvgIcon::Shape::Sparkle, x + w * 0.5f, centerY, w, ink, true);
         }
     }
 
+    MemberBadge memberBadge(const Account::Profile& profile) {
+        if (profile.userId <= 0 || profile.membership == Account::Membership::Unknown) {
+            return {};
+        }
+        return {profile.membership, profile.vipLevel > 0 ? std::to_string(profile.vipLevel) : std::string()};
+    }
+
     float MemberBadge::width(bool compact) const {
-        if (tier == MemberTier::None) {
-            return 0.0f;
+        if (!activeMember(tier)) {
+            return compact || level.empty() ? 0.0f
+                                            : UiFont::width("VIP" + level, UiFont::BOLD, UiWidgets::TEXT_SMALL) + 10.0f;
         }
         if (compact) {
             return UiRender::snapLayout(CROWN_PAD * 2.0f + crownContent(level));
@@ -267,16 +268,25 @@ namespace Page {
     }
 
     void MemberBadge::draw(float x, float centerY, bool compact) const {
-        if (tier == MemberTier::None) {
+        float w = width(compact);
+        if (w <= 0.0f) {
             return;
         }
-        float w = width(compact);
         float plateH = compact ? PLATE_H : 18.0f;
         float left = UiRender::snapLayout(x);
         float top = UiRender::snapLayout(centerY - plateH * 0.5f);
+        if (!activeMember(tier)) {
+            UiRender::roundRect(left, top, w, plateH, 6.0f, UiTheme::surfaceRaised());
+            UiRender::textY("VIP" + level, left + 5.0f, top, plateH, UiTheme::textMuted(), UiFont::BOLD,
+                            UiWidgets::TEXT_SMALL);
+            return;
+        }
         uint32_t ink;
-        if (tier == MemberTier::Vip) {
-            ink = drawVipPlate(left, top, w, plateH, plateH * 0.5f);
+        if (tier == Account::Membership::Vip) {
+            ink = UiRender::color(250, 214, 147);
+            UiRender::roundRectGradient(left, top, w, plateH, plateH * 0.5f, UiRender::color(50, 44, 37),
+                                        UiRender::color(20, 20, 23));
+            UiRender::outline(left, top, w, plateH, plateH * 0.5f, UiRender::color(218, 172, 106, 165));
         } else {
             ink = UiRender::color(82, 50, 16);
             UiRender::roundRectGradient(left, top, w, plateH, plateH * 0.5f, UiRender::color(250, 228, 184),

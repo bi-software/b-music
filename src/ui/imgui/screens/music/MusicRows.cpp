@@ -93,7 +93,7 @@ namespace MusicRows {
                 permanentlyExempt(song) || Player::copyrightMissing(song)) {
                 return 0.0f;
             }
-            float space = TAG_GAP + Page::memberMarkWidth(Page::MemberTier::Vip);
+            float space = TAG_GAP + Page::memberMarkWidth(Account::Membership::Vip);
             return room >= space + MIN_TITLE ? space : 0.0f;
         }
 
@@ -270,14 +270,14 @@ namespace MusicRows {
     }
 
     float queueTitle(const MusicSearch::Song& song, bool missing, float x, float y, float h, float room, int font,
-                     uint32_t ink, bool blocked) {
+                     uint32_t ink, bool blocked, bool light) {
         float vipW = vipSpace(song, missing, room);
         auto title = songTitle(song.name, missing, font, UiWidgets::TEXT_CONTROL, room - vipW);
         UiRender::textLine(title, x, y, h, ink, font, UiWidgets::TEXT_CONTROL);
         float titleW = UiFont::width(title, font, UiWidgets::TEXT_CONTROL);
         truncatedTooltip(songTitle(song.name, missing), title, x, y, titleW, h, blocked);
         if (vipW > 0.0f) {
-            Page::memberMark(Page::MemberTier::Vip, x + titleW + TAG_GAP, y + h * 0.5f, UiTheme::isLight());
+            Page::memberMark(Account::Membership::Vip, x + titleW + TAG_GAP, y + h * 0.5f, light);
         }
         return titleW + vipW;
     }
@@ -791,7 +791,7 @@ namespace MusicRows {
             }
         }
         if (vipW > 0.0f) {
-            Page::memberMark(Page::MemberTier::Vip, tagX, titleY + 10.0f, UiTheme::isLight());
+            Page::memberMark(Account::Membership::Vip, tagX, titleY + 10.0f, UiTheme::isLight());
             tagX += vipW;
         }
         if (tagW > 0.0f && tagX + tagW <= limit + 0.5f) {

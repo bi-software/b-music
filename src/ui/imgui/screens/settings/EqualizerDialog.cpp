@@ -296,16 +296,16 @@ namespace EqualizerDialog {
                 }
             }
             if (!painted) UiRender::roundRect(x, y, w, h, CARD_RADIUS, lightCard ? colors.light : colors.dark);
-            if (lit > 0.01f) UiRender::roundRect(x, y, w, h, CARD_RADIUS, faded(WHITE, (light ? 0.28f : 0.08f) * lit));
+            if (lit > 0.01f)
+                UiRender::roundRect(x, y, w, h, CARD_RADIUS, faded(WHITE, (lightCard ? 0.28f : 0.08f) * lit));
             uint32_t ink = lightCard ? DARK_INK : WHITE;
             uint32_t soft = faded(ink, 0.62f);
             float room = w - (item.featured && !wide ? 12.0f : CARD_PAD * 2.0f);
             float checkY = item.featured ? y + 16.0f : y + h * 0.5f;
             if (!item.featured) room -= 26.0f;
-            auto tier = item.vip_type == SoundEffects::SVIP ? Page::MemberTier::Svip
-                    : item.vip_type > 0                     ? Page::MemberTier::Vip
-                                                            : Page::MemberTier::None;
-            float markW = tier == Page::MemberTier::None ? 0.0f : MARK_GAP + Page::memberMarkWidth(tier);
+            auto tier = SoundEffects::requiredMembership(item);
+            float markW = Page::memberMarkWidth(tier);
+            if (markW > 0.0f) markW += MARK_GAP;
             std::string name = UiFont::fitEnd(item.name, UiFont::BOLD, UiWidgets::TEXT_CONTROL, room - markW);
             std::string brief = UiFont::fitEnd(item.brief, UiFont::MEDIUM, UiWidgets::TEXT_SMALL, room);
             float nameW = UiFont::width(name, UiFont::BOLD, UiWidgets::TEXT_CONTROL);
@@ -364,7 +364,7 @@ namespace EqualizerDialog {
             std::vector<Place> places;
             std::vector<Title> titles;
             float width = right - left;
-            titles.push_back({"SVIP 尊享音效", SECTION_PAD});
+            titles.push_back({EffectBanners::title(), SECTION_PAD});
             float bannerY = SECTION_PAD + SECTION_H + SECTION_GAP;
             float cursor = bannerY + EffectBanners::HEIGHT + SECTION_PAD;
             float cellW = (width - CARD_GAP * (float) (COLUMNS - 1)) / (float) COLUMNS;
