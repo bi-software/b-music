@@ -79,8 +79,6 @@ namespace MusicRows {
         constexpr float BADGE_CUT_R = 5.02f;
 
         constexpr float BADGE_FONT_MIN = 8.0f;
-        constexpr float CROWN_SIZE = 10.0f;
-        constexpr float CROWN_WIDTH = 10.0f;
         constexpr float TAG_GAP = 7.0f;
         constexpr float MIN_TITLE = 3.0f * UiWidgets::TEXT_BODY;
 
@@ -95,12 +93,8 @@ namespace MusicRows {
                 permanentlyExempt(song) || Player::copyrightMissing(song)) {
                 return 0.0f;
             }
-            float space = TAG_GAP + CROWN_WIDTH;
+            float space = TAG_GAP + Page::memberMarkWidth(Page::MemberTier::Vip);
             return room >= space + MIN_TITLE ? space : 0.0f;
-        }
-
-        void crown(float x, float centerY) {
-            vipMark(x, centerY, UiTheme::isLight());
         }
 
         int badgeFamily(const std::string& count) {
@@ -283,7 +277,7 @@ namespace MusicRows {
         float titleW = UiFont::width(title, font, UiWidgets::TEXT_CONTROL);
         truncatedTooltip(songTitle(song.name, missing), title, x, y, titleW, h, blocked);
         if (vipW > 0.0f) {
-            crown(x + titleW + TAG_GAP, y + h * 0.5f);
+            Page::memberMark(Page::MemberTier::Vip, x + titleW + TAG_GAP, y + h * 0.5f, UiTheme::isLight());
         }
         return titleW + vipW;
     }
@@ -340,11 +334,6 @@ namespace MusicRows {
     uint32_t coverTint(const std::string& url, float size) {
         float k = UiRender::uiScale * UiRender::pixelScale();
         return Covers::tint(url, std::max(1, (int) std::lround(size * k)));
-    }
-
-    void vipMark(float x, float centerY, bool light) {
-        SvgIcon::draw(SvgIcon::Shape::Sparkle, x + CROWN_WIDTH * 0.5f, centerY, CROWN_SIZE,
-                      light ? UiRender::color(179, 134, 50, 235) : UiRender::color(226, 195, 132, 235), true);
     }
 
     void prefetch(const std::string& url) {
@@ -802,7 +791,7 @@ namespace MusicRows {
             }
         }
         if (vipW > 0.0f) {
-            crown(tagX, titleY + 10.0f);
+            Page::memberMark(Page::MemberTier::Vip, tagX, titleY + 10.0f, UiTheme::isLight());
             tagX += vipW;
         }
         if (tagW > 0.0f && tagX + tagW <= limit + 0.5f) {

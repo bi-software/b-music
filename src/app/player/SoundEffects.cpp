@@ -30,7 +30,6 @@ namespace SoundEffects {
                                                                          {Preference::Live, "live"}};
         constexpr const char* EMOTION_NAMES[] = {"默认", "狂欢", "热血", "活力", "欢快", "甜蜜", "自信", "浪漫",
                                                  "放松", "治愈", "平静", "思念", "孤独", "悲伤", "苦情", "抑郁"};
-        constexpr int SVIP = 15;
         constexpr std::chrono::seconds RETRY{60};
         constexpr std::chrono::hours RECHECK{6};
 

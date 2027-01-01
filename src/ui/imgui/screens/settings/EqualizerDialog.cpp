@@ -13,7 +13,6 @@
 #include "ui/imgui/panel/UiState.h"
 #include "ui/imgui/panel/UiTheme.h"
 #include "ui/imgui/panel/UiWidgets.h"
-#include "ui/imgui/screens/music/MusicRows.h"
 #include "ui/imgui/screens/settings/EffectBanners.h"
 #include "ui/imgui/screens/shell/Covers.h"
 #include "ui/imgui/screens/shell/Dialog.h"
@@ -69,7 +68,6 @@ namespace EqualizerDialog {
         constexpr float ROW_H = 56.0f;
         constexpr float CARD_RADIUS = 8.0f;
         constexpr float CARD_PAD = 14.0f;
-        constexpr float MARK_W = 10.0f;
         constexpr float MARK_GAP = 5.0f;
         constexpr float WHEEL_STEP = 64.0f;
         constexpr float IMAGE_TRIM = 0.02f;
@@ -283,6 +281,7 @@ namespace EqualizerDialog {
             float pick = UiState::motion(id + "#pick", live ? 1.0f : 0.0f, 18.0f);
             bool light = UiTheme::palette().light;
             bool wide = item.featured && w > h * 1.5f;
+            bool lightCard = light && !wide;
             const Tone& colors = TONES[tone % (int) std::size(TONES)];
             bool painted = false;
             const std::string& url = light && !item.light_image.empty() ? item.light_image : item.dark_image;
@@ -296,14 +295,17 @@ namespace EqualizerDialog {
                                            1.0f - IMAGE_TRIM, 1.0f - IMAGE_TRIM, WHITE, 0xF);
                 }
             }
-            if (!painted) UiRender::roundRect(x, y, w, h, CARD_RADIUS, light ? colors.light : colors.dark);
+            if (!painted) UiRender::roundRect(x, y, w, h, CARD_RADIUS, lightCard ? colors.light : colors.dark);
             if (lit > 0.01f) UiRender::roundRect(x, y, w, h, CARD_RADIUS, faded(WHITE, (light ? 0.28f : 0.08f) * lit));
-            uint32_t ink = light && !wide ? DARK_INK : WHITE;
+            uint32_t ink = lightCard ? DARK_INK : WHITE;
             uint32_t soft = faded(ink, 0.62f);
             float room = w - (item.featured && !wide ? 12.0f : CARD_PAD * 2.0f);
             float checkY = item.featured ? y + 16.0f : y + h * 0.5f;
             if (!item.featured) room -= 26.0f;
-            float markW = item.vip_type > 0 ? MARK_GAP + MARK_W : 0.0f;
+            auto tier = item.vip_type == SoundEffects::SVIP ? Page::MemberTier::Svip
+                    : item.vip_type > 0                     ? Page::MemberTier::Vip
+                                                            : Page::MemberTier::None;
+            float markW = tier == Page::MemberTier::None ? 0.0f : MARK_GAP + Page::memberMarkWidth(tier);
             std::string name = UiFont::fitEnd(item.name, UiFont::BOLD, UiWidgets::TEXT_CONTROL, room - markW);
             std::string brief = UiFont::fitEnd(item.brief, UiFont::MEDIUM, UiWidgets::TEXT_SMALL, room);
             float nameW = UiFont::width(name, UiFont::BOLD, UiWidgets::TEXT_CONTROL);
@@ -314,7 +316,7 @@ namespace EqualizerDialog {
             float textY = item.featured ? y + h - 46.0f : y + 9.0f;
             UiRender::textY(name, nameX, textY, 20.0f, ink, UiFont::BOLD, UiWidgets::TEXT_CONTROL);
             UiRender::textY(brief, briefX, textY + 19.0f, 18.0f, soft, UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
-            if (markW > 0.0f) MusicRows::vipMark(nameX + nameW + MARK_GAP, textY + 10.0f, light && !wide);
+            if (markW > 0.0f) Page::memberMark(tier, nameX + nameW + MARK_GAP, textY + 10.0f, lightCard);
             if (pick > 0.01f) {
                 float saved = UiRender::alphaMul;
                 UiRender::alphaMul = saved * pick;

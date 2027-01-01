@@ -30,20 +30,25 @@
 namespace Page {
 
     namespace {
-        constexpr float BADGE_PAD = 5.0f;
         constexpr float PLATE_PAD = 7.0f;
         constexpr float PLATE_GAP = 3.0f;
         constexpr float PLATE_H = 16.0f;
         constexpr float CROWN_PAD = 6.5f;
         constexpr float CROWN_SIZE = 12.8f;
-        constexpr float CROWN_STROKE = 1.1f;
         constexpr float CROWN_INK = 22.0f / 24.0f;
         constexpr float CROWN_GAP = 3.5f;
         constexpr float CROWN_TEXT = 10.0f;
+        constexpr float MARK_SIZE = 10.0f;
         float occluder[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
-        float badgeSize(bool compact) {
-            return compact ? UiWidgets::TEXT_CAPTION : UiWidgets::TEXT_SMALL;
+        const char* memberLabel(MemberTier tier) {
+            return tier == MemberTier::Svip ? "SVIP" : "VIP";
+        }
+
+        uint32_t drawVipPlate(float x, float y, float w, float h, float radius) {
+            UiRender::roundRectGradient(x, y, w, h, radius, UiRender::color(50, 44, 37), UiRender::color(20, 20, 23));
+            UiRender::outline(x, y, w, h, radius, UiRender::color(218, 172, 106, 165));
+            return UiRender::color(250, 214, 147);
         }
 
         float crownSize() {
@@ -229,58 +234,72 @@ namespace Page {
         UiRender::textY(text, x, y, ROW_H, UiTheme::textPrimary(), UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
     }
 
+    float memberMarkWidth(MemberTier tier) {
+        switch (tier) {
+            case MemberTier::Vip: return MARK_SIZE + 4.0f;
+            case MemberTier::Svip: return MARK_SIZE;
+            default: return 0.0f;
+        }
+    }
+
+    void memberMark(MemberTier tier, float x, float centerY, bool light) {
+        float w = memberMarkWidth(tier);
+        if (w <= 0.0f) {
+            return;
+        }
+        uint32_t ink;
+        if (tier == MemberTier::Vip) {
+            ink = drawVipPlate(x, centerY - w * 0.5f, w, w, 4.5f);
+        } else {
+            ink = light ? UiRender::color(179, 134, 50, 235) : UiRender::color(226, 195, 132, 235);
+        }
+        SvgIcon::draw(SvgIcon::Shape::Sparkle, x + w * 0.5f, centerY, MARK_SIZE, ink, true);
+    }
+
     float MemberBadge::width(bool compact) const {
-        if (text.empty()) {
+        if (tier == MemberTier::None) {
             return 0.0f;
         }
-        if (plated && compact) {
+        if (compact) {
             return UiRender::snapLayout(CROWN_PAD * 2.0f + crownContent(level));
         }
-        if (plated) {
-            float size = badgeSize(compact);
-            float levelW = level.empty() ? 0.0f : PLATE_GAP + UiFont::width(level, UiFont::STRONG, size);
-            return UiRender::snapLayout(UiFont::width(text, UiFont::STRONG, size) + levelW + PLATE_PAD * 2.0f);
-        }
-        return UiFont::width(text, UiFont::BOLD, badgeSize(compact)) + BADGE_PAD * 2.0f;
+        float size = UiWidgets::TEXT_SMALL;
+        float levelW = level.empty() ? 0.0f : PLATE_GAP + UiFont::width(level, UiFont::STRONG, size);
+        return UiRender::snapLayout(UiFont::width(memberLabel(tier), UiFont::STRONG, size) + levelW + PLATE_PAD * 2.0f);
     }
 
     void MemberBadge::draw(float x, float centerY, bool compact) const {
-        if (text.empty()) {
+        if (tier == MemberTier::None) {
             return;
         }
         float w = width(compact);
-        if (plated) {
-            float plateH = compact ? PLATE_H : 18.0f;
-            float left = UiRender::snapLayout(x);
-            float top = UiRender::snapLayout(centerY - plateH * 0.5f);
-            uint32_t dark = UiRender::color(82, 50, 16);
+        float plateH = compact ? PLATE_H : 18.0f;
+        float left = UiRender::snapLayout(x);
+        float top = UiRender::snapLayout(centerY - plateH * 0.5f);
+        uint32_t ink;
+        if (tier == MemberTier::Vip) {
+            ink = drawVipPlate(left, top, w, plateH, plateH * 0.5f);
+        } else {
+            ink = UiRender::color(82, 50, 16);
             UiRender::roundRectGradient(left, top, w, plateH, plateH * 0.5f, UiRender::color(250, 228, 184),
                                         UiRender::color(218, 172, 106));
-            if (compact) {
-                float crown = crownSize();
-                float cursor = left + (w - crownContent(level)) * 0.5f;
-                SvgIcon::draw(SvgIcon::Shape::Sparkle, cursor + crown * CROWN_INK * 0.5f, top + plateH * 0.5f, crown,
-                              dark, true);
-                if (!level.empty()) {
-                    UiRender::textLine(level, cursor + crown * CROWN_INK + CROWN_GAP, top, plateH, dark, UiFont::STRONG,
-                                       CROWN_TEXT);
-                }
-                return;
-            }
-            float size = badgeSize(compact);
-            UiRender::textLine(text, left + PLATE_PAD, top, plateH, dark, UiFont::STRONG, size);
-            if (!level.empty()) {
-                float levelX = left + PLATE_PAD + UiFont::width(text, UiFont::STRONG, size) + PLATE_GAP;
-                UiRender::textLine(level, levelX, top, plateH, dark, UiFont::STRONG, size);
-            }
-            return;
         }
-        float h = compact ? 15.0f : 18.0f;
-        float y = centerY - h * 0.5f;
-        uint32_t fill = active ? UiRender::color(240, 206, 150) : UiTheme::surfaceRaised();
-        uint32_t ink = active ? UiRender::color(96, 62, 22) : UiTheme::textMuted();
-        UiRender::roundRect(x, y, w, h, compact ? 5.0f : 6.0f, fill);
-        UiRender::textY(text, x + BADGE_PAD, y, h, ink, UiFont::BOLD, badgeSize(compact));
+        float levelX;
+        if (compact) {
+            float crown = crownSize();
+            float cursor = left + (w - crownContent(level)) * 0.5f;
+            SvgIcon::draw(SvgIcon::Shape::Sparkle, cursor + crown * CROWN_INK * 0.5f, top + plateH * 0.5f, crown, ink,
+                          true);
+            levelX = cursor + crown * CROWN_INK + CROWN_GAP;
+        } else {
+            const char* text = memberLabel(tier);
+            UiRender::textLine(text, left + PLATE_PAD, top, plateH, ink, UiFont::STRONG, UiWidgets::TEXT_SMALL);
+            levelX = left + PLATE_PAD + UiFont::width(text, UiFont::STRONG, UiWidgets::TEXT_SMALL) + PLATE_GAP;
+        }
+        if (!level.empty()) {
+            UiRender::textLine(level, levelX, top, plateH, ink, UiFont::STRONG,
+                               compact ? CROWN_TEXT : UiWidgets::TEXT_SMALL);
+        }
     }
 
     float tag(const std::string& text, float x, float rowY, uint32_t fill, uint32_t ink, float padding) {

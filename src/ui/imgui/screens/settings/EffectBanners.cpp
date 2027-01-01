@@ -11,7 +11,6 @@
 #include "ui/imgui/panel/UiState.h"
 #include "ui/imgui/panel/UiTheme.h"
 #include "ui/imgui/panel/UiWidgets.h"
-#include "ui/imgui/screens/music/MusicRows.h"
 #include "ui/imgui/screens/shell/Covers.h"
 #include "ui/imgui/screens/shell/Dialog.h"
 #include "ui/imgui/screens/shell/Page.h"
@@ -163,7 +162,7 @@ namespace EffectBanners {
             UiRender::textY(title, x, y + 15.0f, 22.0f, ink, UiFont::BOLD, TITLE_SIZE);
             float cursor = x + UiFont::width(title, UiFont::BOLD, TITLE_SIZE) + 6.0f;
             artwork(logo, cursor, y + 26.0f - logoH * 0.5f, logoW, logoH, 0.0f, tint);
-            MusicRows::vipMark(cursor + logoW + 5.0f, y + 26.0f, light);
+            Page::memberMark(Page::MemberTier::Svip, cursor + logoW + 5.0f, y + 26.0f, light);
             std::string line = UiFont::fitEnd(brief, UiFont::MEDIUM, UiWidgets::TEXT_SMALL, room);
             UiRender::textY(line, x, y + 39.0f, 20.0f, faded(ink, 0.8f), UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
         }

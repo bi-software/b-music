@@ -14,6 +14,7 @@ namespace SoundEffects {
 
     constexpr std::int64_t MASTER = 201;
     constexpr std::int64_t EMOTION = 202;
+    constexpr int SVIP = 15;
     constexpr const char* MASTER_NAME = "AI调音大师";
     constexpr const char* EMOTION_NAME = "情绪调音师";
 

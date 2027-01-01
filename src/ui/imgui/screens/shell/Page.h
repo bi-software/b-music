@@ -37,11 +37,14 @@ namespace Page {
     float columnLeft();
     float columnWidth();
 
+    enum class MemberTier { None, Vip, Svip };
+
+    float memberMarkWidth(MemberTier tier);
+    void memberMark(MemberTier tier, float x, float centerY, bool light);
+
     struct MemberBadge {
-        std::string text;
-        bool active = false;
+        MemberTier tier = MemberTier::None;
         std::string level;
-        bool plated = false;
 
         float width(bool compact) const;
         void draw(float x, float centerY, bool compact) const;

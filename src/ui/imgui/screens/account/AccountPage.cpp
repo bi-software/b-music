@@ -108,18 +108,12 @@ namespace AccountPage {
         Layer layer;
         bool registered = false;
 
-        Page::MemberBadge badgeOf(bool compact) {
+        Page::MemberBadge badgeOf() {
             const Account::Profile& profile = Account::profile();
             std::string level = profile.vipLevel > 0 ? std::to_string(profile.vipLevel) : std::string();
             switch (profile.membership) {
-                case Account::Membership::Svip: return {"SVIP", true, level, true};
-                case Account::Membership::Vip: return {"VIP", true, level, true};
-                case Account::Membership::Free:
-                case Account::Membership::Package:
-                    if (!compact && !level.empty()) {
-                        return {"VIP" + level, false};
-                    }
-                    return {};
+                case Account::Membership::Svip: return {Page::MemberTier::Svip, level};
+                case Account::Membership::Vip: return {Page::MemberTier::Vip, level};
                 default: return {};
             }
         }
@@ -618,11 +612,11 @@ namespace AccountPage {
     }
 
     float badgeWidth(bool compact) {
-        return badgeOf(compact).width(compact);
+        return badgeOf().width(compact);
     }
 
     void badge(float x, float centerY, bool compact) {
-        badgeOf(compact).draw(x, centerY, compact);
+        badgeOf().draw(x, centerY, compact);
     }
 
     void anchor(float right, float top) {
