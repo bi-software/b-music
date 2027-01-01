@@ -38,7 +38,6 @@ namespace Page {
         constexpr float CROWN_INK = 22.0f / 24.0f;
         constexpr float CROWN_GAP = 3.5f;
         constexpr float CROWN_TEXT = 10.0f;
-        constexpr float MARK_SIZE = 10.0f;
         float occluder[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
         const char* memberLabel(MemberTier tier) {
@@ -236,24 +235,23 @@ namespace Page {
 
     float memberMarkWidth(MemberTier tier) {
         switch (tier) {
-            case MemberTier::Vip: return MARK_SIZE + 4.0f;
-            case MemberTier::Svip: return MARK_SIZE;
+            case MemberTier::Vip: return 14.0f;
+            case MemberTier::Svip: return 10.0f;
             default: return 0.0f;
         }
     }
 
     void memberMark(MemberTier tier, float x, float centerY, bool light) {
         float w = memberMarkWidth(tier);
-        if (w <= 0.0f) {
-            return;
-        }
-        uint32_t ink;
         if (tier == MemberTier::Vip) {
-            ink = drawVipPlate(x, centerY - w * 0.5f, w, w, 4.5f);
-        } else {
-            ink = light ? UiRender::color(179, 134, 50, 235) : UiRender::color(226, 195, 132, 235);
+            auto star = SvgIcon::cell(x, centerY - w * 0.5f, w, 8.0f);
+            uint32_t gold = light ? UiRender::color(202, 147, 58) : UiRender::color(248, 204, 120);
+            SvgIcon::draw(SvgIcon::Shape::Sparkle, star.cx, star.cy, star.box, gold, true);
+            SvgIcon::draw(SvgIcon::Shape::Sparkle, star.cx, star.cy, star.icon, UiRender::color(23, 20, 18), true);
+        } else if (tier == MemberTier::Svip) {
+            uint32_t ink = light ? UiRender::color(179, 134, 50, 235) : UiRender::color(226, 195, 132, 235);
+            SvgIcon::draw(SvgIcon::Shape::Sparkle, x + w * 0.5f, centerY, w, ink, true);
         }
-        SvgIcon::draw(SvgIcon::Shape::Sparkle, x + w * 0.5f, centerY, MARK_SIZE, ink, true);
     }
 
     float MemberBadge::width(bool compact) const {
