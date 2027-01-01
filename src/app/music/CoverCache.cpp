@@ -235,14 +235,14 @@ namespace CoverCache {
     }
 
     std::string canonical(const std::string& source) {
-        return address(source, "param=800y800");
+        return address(source, "imageView&thumbnail=800y800&type=jpg");
     }
 
     std::shared_ptr<const Image> load(const std::string& source, std::stop_token stop, int pixels, int tall) {
         if (stop.stop_requested() || (!source.starts_with("https://") && !source.starts_with("http://"))) {
             return {};
         }
-        auto url = pixels > 0 ? sized(source, pixels, tall) : canonical(source);
+        auto url = pixels < 0 ? source : pixels > 0 ? sized(source, pixels, tall) : canonical(source);
         std::promise<Result> promise;
         std::shared_future<Result> pending;
         {

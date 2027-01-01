@@ -37,10 +37,11 @@ namespace AccountPage {
 
     namespace {
         constexpr float WIDTH = 300.0f;
-        constexpr float HEADER_H = 76.0f;
+        constexpr float HEADER_H = 72.0f;
         constexpr float AVATAR = 48.0f;
-        constexpr float STATS_H = 50.0f;
-        constexpr float SIGN_H = 46.0f;
+        constexpr float STATS_H = 30.0f;
+        constexpr float STAT_GAP = 5.0f;
+        constexpr float SIGN_H = 42.0f;
         constexpr float ROW_H = 32.0f;
         constexpr float SEPARATOR_H = 9.0f;
         constexpr float ACCOUNT_H = 40.0f;
@@ -55,6 +56,7 @@ namespace AccountPage {
         bool armed = false;
         bool switching = false;
         float offset = 0.0f;
+        float offsetTarget = 0.0f;
         float maxOffset = 0.0f;
         float anchorRight = 0.0f;
         float anchorTop = 0.0f;
@@ -76,6 +78,7 @@ namespace AccountPage {
                 armed = false;
                 switching = false;
                 offset = 0.0f;
+                offsetTarget = 0.0f;
             }
 
             void draw() override {
@@ -87,7 +90,7 @@ namespace AccountPage {
                     return false;
                 }
                 if (UiOverlays::top() == this) {
-                    offset = std::clamp(offset - (float) amount * ROW_H, 0.0f, maxOffset);
+                    offsetTarget = std::clamp(offsetTarget - (float) amount * ROW_H, 0.0f, maxOffset);
                 }
                 return true;
             }
@@ -189,12 +192,12 @@ namespace AccountPage {
             float chevronX = x + WIDTH - 22.0f;
             float right = chevronX - 14.0f;
             std::string name = UiFont::fitEnd(profile.nickname, UiFont::BOLD, UiWidgets::TEXT_TITLE, right - textX);
-            UiRender::textLine(name, textX, y + 15.0f, 22.0f, UiTheme::textPrimary(), UiFont::BOLD,
+            UiRender::textLine(name, textX, y + 13.0f, 22.0f, UiTheme::textPrimary(), UiFont::BOLD,
                                UiWidgets::TEXT_TITLE);
 
             const Checkin::Status& sign = Checkin::status();
             int level = sign.levelLoaded ? sign.level : detail.level;
-            float lineCenter = y + 52.0f;
+            float lineCenter = y + 50.0f;
             float cursor = textX;
             if (level > 0) {
                 cursor += Page::tag("Lv." + std::to_string(level), cursor, lineCenter - Page::ROW_H * 0.5f,
@@ -235,19 +238,22 @@ namespace AccountPage {
             for (int i = 0; i < 3; i++) {
                 float left = x + 12.0f + column * (float) i;
                 float center = left + column * 0.5f;
-                bool hovered = !blocked && NewUi::hit(left, y, column, STATS_H);
-                UiWidgets::menuRowHover("account#stat" + std::to_string(i), left - 6.0f, y, column + 12.0f, STATS_H,
-                                        hovered);
                 std::string number = !detail.loaded ? std::string("-")
                         : items[i].value > 0        ? MusicRows::amount(items[i].value)
                                                     : std::string("0");
-                float numberW = UiFont::width(number, UiFont::BOLD, UiWidgets::TEXT_TITLE);
-                UiRender::textY(number, center - numberW * 0.5f, y + 5.0f, 22.0f, UiTheme::textPrimary(), UiFont::BOLD,
-                                UiWidgets::TEXT_TITLE);
+                float numberW = UiFont::width(number, UiFont::BOLD, UiWidgets::TEXT_CONTROL);
                 float labelW = UiFont::width(items[i].label, UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
-                UiRender::textY(items[i].label, center - labelW * 0.5f, y + 27.0f, 16.0f, UiTheme::textMuted(),
-                                UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
-                if (!blocked && NewUi::click(left, y, column, STATS_H)) {
+                float start = center - (numberW + STAT_GAP + labelW) * 0.5f;
+                float hitX = start - 8.0f;
+                float hitW = numberW + STAT_GAP + labelW + 16.0f;
+                bool hovered = !blocked && NewUi::hit(hitX, y, hitW, STATS_H);
+                float lit = UiState::motion("account#stat" + std::to_string(i), hovered ? 1.0f : 0.0f, 18.0f);
+                UiRender::textY(number, start, y, STATS_H, UiTheme::textPrimary(), UiFont::BOLD,
+                                UiWidgets::TEXT_CONTROL);
+                UiRender::textY(items[i].label, start + numberW + STAT_GAP, y, STATS_H,
+                                UiRender::mix(UiTheme::textMuted(), UiTheme::textPrimary(), lit), UiFont::MEDIUM,
+                                UiWidgets::TEXT_SMALL);
+                if (!blocked && NewUi::click(hitX, y, hitW, STATS_H)) {
                     clicked = i;
                 }
             }
@@ -279,16 +285,16 @@ namespace AccountPage {
         bool signRow(const SignRow& row, float x, float y, bool blocked) {
             if (ThemeStyle::icons()) {
                 UiWidgets::iconBeside(Ui::glyph(row.glyph), x + 22.0f, row.title, UiFont::MEDIUM,
-                                      UiWidgets::TEXT_CONTROL, y + 5.0f, 20.0f, UiTheme::textMuted(), 11.0f);
+                                      UiWidgets::TEXT_CONTROL, y + 3.0f, 20.0f, UiTheme::textMuted(), 11.0f);
             }
             float textX = textStart(x);
             float right = x + WIDTH - 14.0f;
             float buttonX = right - SIGN_BUTTON_W;
-            UiRender::textY(row.title, textX, y + 5.0f, 20.0f, UiTheme::textPrimary(), UiFont::MEDIUM,
+            UiRender::textY(row.title, textX, y + 3.0f, 20.0f, UiTheme::textPrimary(), UiFont::MEDIUM,
                             UiWidgets::TEXT_CONTROL);
             std::string note =
                     UiFont::fitEnd(row.note, UiFont::MEDIUM, UiWidgets::TEXT_CAPTION, buttonX - 10.0f - textX);
-            UiRender::textY(note, textX, y + 24.0f, 16.0f, UiTheme::textMuted(), UiFont::MEDIUM,
+            UiRender::textY(note, textX, y + 22.0f, 16.0f, UiTheme::textMuted(), UiFont::MEDIUM,
                             UiWidgets::TEXT_CAPTION);
             if (!row.ready) {
                 return false;
@@ -440,6 +446,7 @@ namespace AccountPage {
             if (action("account#switchBack", "返回账号", Icon::CHEVRON_LEFT, false, x, y, blocked)) {
                 switching = false;
                 offset = 0.0f;
+                offsetTarget = 0.0f;
                 return;
             }
             y += ROW_H;
@@ -482,8 +489,13 @@ namespace AccountPage {
 
         void scrollbar(float x, float y, float height) {
             if (maxOffset > 0.5f) {
-                offset = NewUi::listScrollbar("account#scroll", x + WIDTH - 8.0f, y + 4.0f,
-                                              std::max(1.0f, height - 8.0f), height, maxOffset, offset, offset);
+                float dragged =
+                        NewUi::listScrollbar("account#scroll", x + WIDTH - 8.0f, y + 4.0f,
+                                             std::max(1.0f, height - 8.0f), height, maxOffset, offset, offsetTarget);
+                if (dragged != offsetTarget) {
+                    offsetTarget = dragged;
+                    offset = dragged;
+                }
             }
         }
 
@@ -509,7 +521,8 @@ namespace AccountPage {
             float py = anchorTop + 6.0f;
             float height = std::min(contentHeight, std::max(0.0f, MainWindow::height() - py - 6.0f));
             maxOffset = std::max(0.0f, contentHeight - height);
-            offset = std::clamp(offset, 0.0f, maxOffset);
+            offsetTarget = std::clamp(offsetTarget, 0.0f, maxOffset);
+            offset = std::clamp(UiRender::approach(offset, offsetTarget, 18.0f), 0.0f, maxOffset);
             rectX = px;
             rectY = py;
             rectW = WIDTH;
@@ -531,7 +544,7 @@ namespace AccountPage {
             bool blocked = !opened || !NewUi::hit(px, py, WIDTH, height) ||
                     (maxOffset > 0.5f && NewUi::mouseX >= px + WIDTH - 14.0f);
             UiRender::scissor(px, py, WIDTH, height);
-            float y = py + 4.0f - offset;
+            float y = py + 4.0f - UiRender::snapLayout(offset);
             if (switching) {
                 accountList(px, y, blocked);
                 UiRender::unscissor();
@@ -576,6 +589,7 @@ namespace AccountPage {
             if (action("account#switch", "切换账号", Icon::USER, false, px, y, blocked)) {
                 switching = true;
                 offset = 0.0f;
+                offsetTarget = 0.0f;
             }
             y += ROW_H;
             separator(px, y);

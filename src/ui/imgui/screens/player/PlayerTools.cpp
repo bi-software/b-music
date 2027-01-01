@@ -12,6 +12,7 @@ namespace PlayerTools {
 
     namespace {
         constexpr const char* KEY = "playerTools";
+        constexpr const char* DRAG_DISABLED_KEY = "playerToolsDisableDrag";
         constexpr const char* IDS[COUNT] = {"dislike",  "like",  "comment", "desktopLyrics",
                                             "together", "speed", "quality", "equalizer", "volume"};
         constexpr const char* PLACES[] = {"bar", "fold", "hidden"};
@@ -126,10 +127,48 @@ namespace PlayerTools {
         save();
     }
 
+    void reorder(Tool tool, Place value, Tool anchor, bool after) {
+        entries();
+        auto from = locate(tool);
+        if (from == list.end()) {
+            return;
+        }
+        if (tool == anchor) {
+            if (from->place != value) {
+                from->place = value;
+                save();
+            }
+            return;
+        }
+        Entry moved = *from;
+        moved.place = value;
+        list.erase(from);
+        auto to = locate(anchor);
+        if (to == list.end()) {
+            list.push_back(moved);
+        } else {
+            list.insert(after ? to + 1 : to, moved);
+        }
+        save();
+    }
+
     void restore() {
         list = defaults();
         loaded = true;
         save();
+    }
+
+    bool dragDisabled() {
+        return Json::boolean(Config::data(), DRAG_DISABLED_KEY, false);
+    }
+
+    void setDragDisabled(bool value) {
+        if (value) {
+            Config::data()[DRAG_DISABLED_KEY] = true;
+        } else {
+            Config::data().erase(DRAG_DISABLED_KEY);
+        }
+        Config::save();
     }
 
     bool supported(Tool tool) {

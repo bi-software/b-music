@@ -616,6 +616,18 @@ namespace ImGuiApp {
                     return true;
                 }
             }
+            if ((msg == WM_NCRBUTTONDOWN || msg == WM_NCRBUTTONUP) && wParam == HTCAPTION && MiniPlayer::active()) {
+                if (msg == WM_NCRBUTTONUP) {
+                    POINT pt = {(short) LOWORD(lParam), (short) HIWORD(lParam)};
+                    ScreenToClient(window.hwnd, &pt);
+                    if (GetForegroundWindow() != window.hwnd) {
+                        SetForegroundWindow(window.hwnd);
+                    }
+                    MiniPlayer::rightClick(pt.x / scale, pt.y / scale);
+                }
+                result = 0;
+                return true;
+            }
             return false;
         };
 

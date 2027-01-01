@@ -18,12 +18,14 @@
 #include "ui/imgui/screens/account/LoginDialog.h"
 #include "ui/imgui/screens/lyrics/LyricsAppearance.h"
 #include "ui/imgui/screens/lyrics/LyricsBackdrop.h"
+#include "ui/imgui/screens/lyrics/LyricsRail.h"
 #include "ui/imgui/screens/lyrics/LyricsView.h"
 #include "ui/imgui/screens/music/MusicMenus.h"
 #include "ui/imgui/screens/music/MusicRows.h"
 #include "ui/imgui/screens/player/PlayerBar.h"
 #include "ui/imgui/screens/player/QueuePanel.h"
 #include "ui/imgui/screens/player/VolumePopup.h"
+#include "ui/imgui/screens/settings/SettingsScreen.h"
 #include "ui/imgui/screens/shell/Covers.h"
 #include "ui/imgui/screens/shell/MainWindow.h"
 #include "ui/imgui/screens/shell/Page.h"
@@ -708,7 +710,7 @@ namespace LyricsPage {
                 if (!Account::signedIn()) {
                     LoginDialog::open();
                 } else {
-                    Library::like(song.id, !liked, song.name);
+                    Library::like(song.id, !liked);
                 }
             }
         }
@@ -892,10 +894,11 @@ namespace LyricsPage {
             }
         }
 
-        void dock(const MusicSearch::Song& song, float w, float h, bool blocked, float dt, bool* shortcutHandled) {
+        void dock(const MusicSearch::Song& song, float w, float h, bool blocked, bool otherBlocked, float dt,
+                  bool allowPopups, bool* shortcutHandled) {
             float seekY = h - DOCK_SEEK;
             bool rightBeforeSeek = NewUi::rightClick;
-            auto modeArea = drawSeekBar(MARGIN, seekY, w - MARGIN * 2.0f, blocked || dockTitle.dragging);
+            auto modeArea = drawSeekBar(MARGIN, seekY, w - MARGIN * 2.0f, otherBlocked || dockTitle.dragging);
             if (rightBeforeSeek && !NewUi::rightClick) {
                 dockTitle.clearSelection();
             }
@@ -904,26 +907,28 @@ namespace LyricsPage {
             auto [missing, locked] = MusicRows::copyrightHint(&song);
             float titleRoom = std::max(0.0f, room - 40.0f - ICON_STEP);
             float titleW = drawSongTitle(dockTitle, song.name, missing, MARGIN, cy - 21.0f, titleRoom, 22.0f,
-                                         white(locked ? 0.4f : 0.96f), UiFont::STRONG, DOCK_TITLE, blocked, dt,
+                                         white(locked ? 0.4f : 0.96f), UiFont::STRONG, DOCK_TITLE, otherBlocked, dt,
                                          shortcutHandled);
             bool titleBlock = blocked || dockTitle.dragging;
-            heart(song, MARGIN + titleW + 22.0f, cy - 10.0f, titleBlock);
-            download(song, MARGIN + titleW + 22.0f + ICON_STEP, cy - 10.0f, titleBlock);
+            bool otherTitleBlock = otherBlocked || dockTitle.dragging;
+            heart(song, MARGIN + titleW + 22.0f, cy - 10.0f, otherTitleBlock);
+            download(song, MARGIN + titleW + 22.0f + ICON_STEP, cy - 10.0f, otherTitleBlock);
             if (MusicRows::linked(song.artistIds)) {
                 if (MusicRows::artistLinks("lyrics#dockArtists", song.artistNames, song.artistIds, MARGIN, cy + 1.0f,
-                                           20.0f, room, DOCK_ARTIST, white(0.6f), white(0.95f), titleBlock)) {
+                                           20.0f, room, DOCK_ARTIST, white(0.6f), white(0.95f), otherTitleBlock)) {
                     close();
                 }
             } else {
                 std::string artist = UiFont::fitEnd(song.artists, UiFont::MEDIUM, DOCK_ARTIST, room);
                 UiSelection::textLine(artist, MARGIN, cy + 1.0f, 20.0f, white(0.6f), UiFont::MEDIUM, DOCK_ARTIST);
             }
-            PlayerBar::controls("lyrics", w * 0.5f, cy, titleBlock, white(0.72f), white(1.0f), modeArea);
-            if (!titleBlock && NewUi::rightClick &&
+            PlayerBar::controls("lyrics", w * 0.5f, cy, otherTitleBlock, white(0.72f), white(1.0f), modeArea);
+            if (!otherTitleBlock && NewUi::rightClick &&
                 NewUi::hit(w * 0.5f - CONTROLS_HALF, cy - CONTROLS_H * 0.5f, CONTROLS_HALF * 2.0f, CONTROLS_H)) {
                 NewUi::rightClick = false;
             }
-            LyricsView::railRow(w - MARGIN + 6.0f, cy, modeArea.right, titleBlock);
+            LyricsRail::drawHorizontal(w * 0.5f + CONTROLS_HALF + 16.0f, w - MARGIN + 6.0f, cy, modeArea.right,
+                                       titleBlock, allowPopups);
         }
 
         float detailsHeight(float size) {
@@ -938,6 +943,7 @@ namespace LyricsPage {
         }
         if (!wanted) {
             LyricsView::reset();
+            LyricsRail::reset();
         }
         wanted = true;
         QueuePanel::close();
@@ -949,6 +955,7 @@ namespace LyricsPage {
 
     void close() {
         wanted = false;
+        LyricsRail::reset();
         detailsTitle.reset();
         dockTitle.reset();
         NewUi::closeMenu();
@@ -1000,6 +1007,9 @@ namespace LyricsPage {
                     items.push_back(effectItem(effect));
                 }
             }
+            items.push_back(std::make_shared<SeparatorMenuItem>());
+            items.push_back(
+                    ActionMenuItem::make("自定义快捷按钮", Icon::SETTINGS, [] { SettingsScreen::showLyricsTools(); }));
             return items;
         }
 
@@ -1110,10 +1120,12 @@ namespace LyricsPage {
         float eased = smoothstep(stage);
         bool transitioning = eased > 0.001f && eased < 0.999f;
         float pageAlpha = UiRender::alphaMul;
+        bool railDragging = LyricsRail::dragging();
+        bool otherBlocked = blocked || railDragging;
         bool titleShortcut = false;
         if (eased < 0.999f) {
             UiRender::alphaMul = pageAlpha * (1.0f - eased);
-            details(*song, cx, top, size, blocked || eased > 0.5f, dt, &titleShortcut);
+            details(*song, cx, top, size, otherBlocked || eased > 0.5f, dt, &titleShortcut);
             UiRender::alphaMul = pageAlpha;
             song = Player::current();
         } else {
@@ -1121,7 +1133,7 @@ namespace LyricsPage {
         }
         if (eased > 0.001f && song != nullptr) {
             UiRender::alphaMul = pageAlpha * eased;
-            dock(*song, w, h, blocked || eased < 0.5f, dt, &titleShortcut);
+            dock(*song, w, h, blocked || eased < 0.5f, otherBlocked || eased < 0.5f, dt, eased > 0.5f, &titleShortcut);
             UiRender::alphaMul = pageAlpha;
         } else {
             dockTitle.clearSelection();
@@ -1133,16 +1145,32 @@ namespace LyricsPage {
         float viewRightMargin = RAIL_MARGIN + (MARGIN - RAIL_MARGIN) * eased;
         float viewW = w - viewX - viewRightMargin;
         float viewH = h - viewY - 26.0f - (DOCK_SEEK - 10.0f) * eased;
+        bool showVerticalRail = eased < 0.999f;
+        LyricsRail::VerticalLayout rail;
+        if (showVerticalRail) {
+            rail = LyricsRail::layoutVertical(w - RAIL_MARGIN - LyricsRail::BUTTON_SIZE, viewY, h - 26.0f - 4.0f);
+            LyricsRail::handleVerticalRightClick(rail, blocked || titleDragging || eased > 0.5f);
+        }
         if (split > 0.01f) {
-            LyricsView::draw(viewX, viewY, viewW, viewH, split, blocked || titleDragging, titleShortcut);
+            float railReserve = showVerticalRail ? rail.reservedWidth() : 0.0f;
+            bool railCovered = showVerticalRail && LyricsRail::coversVertical(rail);
+            if (LyricsView::draw(viewX, viewY, viewW, viewH, split, otherBlocked || titleDragging, titleShortcut,
+                                 railReserve, railCovered)) {
+                LyricsRail::closeVolume();
+            }
             if (LyricsView::hasSelection()) {
                 detailsTitle.clearSelection();
                 dockTitle.clearSelection();
             }
         }
-        closeButton(blocked || titleDragging);
-        appearanceButton(blocked || titleDragging);
-        if (!blocked && !transitioning && !seekDrag.active && NewUi::rightClick &&
+        if (showVerticalRail) {
+            UiRender::alphaMul = pageAlpha * (1.0f - eased);
+            LyricsRail::drawVertical(rail, blocked || titleDragging || eased > 0.5f, eased <= 0.5f);
+            UiRender::alphaMul = pageAlpha;
+        }
+        closeButton(otherBlocked || titleDragging);
+        appearanceButton(otherBlocked || titleDragging);
+        if (!otherBlocked && !transitioning && !seekDrag.active && NewUi::rightClick &&
             NewUi::hit(0.0f, MainWindow::TITLE_HEIGHT, w, h - MainWindow::TITLE_HEIGHT)) {
             NewUi::rightClick = false;
             NewUi::closeMenu();

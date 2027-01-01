@@ -28,11 +28,14 @@ namespace Downloads {
 
     enum class Naming { Title, ArtistTitle, TitleArtist };
     enum class Grouping { None, Artist, ArtistAlbum };
+    enum class LyricMode { Original, Bilingual, None };
 
     Naming naming();
     void setNaming(Naming value);
     Grouping grouping();
     void setGrouping(Grouping value);
+    LyricMode lyricMode();
+    void setLyricMode(LyricMode value);
 
     const std::vector<Task>& tasks();
     std::uint64_t revision();
