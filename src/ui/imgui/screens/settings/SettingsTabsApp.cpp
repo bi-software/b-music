@@ -620,14 +620,10 @@ namespace SettingsScreen::detail {
             }
         }
 
-        void desktopLyricsColorRow(float y, bool blocked) {
-            static const auto played = Bind::color("settings#desktopPlayedColor", DesktopLyrics::playedColor,
-                                                   DesktopLyrics::setPlayedColor);
-            static const auto unplayed = Bind::color("settings#desktopUnplayedColor", DesktopLyrics::unplayedColor,
-                                                     DesktopLyrics::setUnplayedColor);
+        void lyricsColorRow(float y, bool blocked, const char* title, const std::shared_ptr<ColorBinding>& played,
+                            const std::shared_ptr<ColorBinding>& unplayed) {
             float right = Page::controlRight();
-            auto swatch = [&](const std::string& label, const std::shared_ptr<ColorBinding>& color, uint32_t fallback) {
-                color->resetTo(fallback);
+            auto swatch = [&](const std::string& label, const std::shared_ptr<ColorBinding>& color) {
                 color->opaque = true;
                 float x = right - 15.0f;
                 float left = x - 8.0f - UiFont::width(label, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
@@ -642,10 +638,87 @@ namespace SettingsScreen::detail {
                 UiRender::outline(x, y + Page::SWATCH_Y, 15.0f, 15.0f, 5.0f, UiTheme::border(UiTheme::outlineSoft()));
                 right = left - 18.0f;
             };
-            swatch("未播", unplayed, DesktopLyrics::defaultUnplayedColor());
-            swatch("已播", played, DesktopLyrics::defaultPlayedColor());
-            Page::label("桌面歌词颜色", y, std::max(0.0f, right - Page::labelX()), blocked);
+            swatch("未播", unplayed);
+            swatch("已播", played);
+            Page::label(title, y, std::max(0.0f, right - Page::labelX()), blocked);
         }
+
+        void desktopLyricsColorRow(float y, bool blocked) {
+            static const auto played = Bind::color("settings#desktopPlayedColor", DesktopLyrics::playedColor,
+                                                   DesktopLyrics::setPlayedColor);
+            static const auto unplayed = Bind::color("settings#desktopUnplayedColor", DesktopLyrics::unplayedColor,
+                                                     DesktopLyrics::setUnplayedColor);
+            played->resetTo(DesktopLyrics::defaultPlayedColor());
+            unplayed->resetTo(DesktopLyrics::defaultUnplayedColor());
+            lyricsColorRow(y, blocked, "桌面歌词颜色", played, unplayed);
+        }
+
+#if defined(_WIN32)
+        template <typename T>
+        void setTaskbarOption(T TaskbarLyrics::Options::*field, T value) {
+            auto next = TaskbarLyrics::options();
+            next.*field = value;
+            TaskbarLyrics::setOptions(next);
+        }
+
+        void taskbarLyricsColorRow(float y, bool blocked) {
+            auto bind = [](const char* id, uint32_t TaskbarLyrics::Options::*field) {
+                auto color = Bind::color(id, [field] {
+                    auto value = TaskbarLyrics::options().*field;
+                    return value ? value : TaskbarLyrics::defaultColor();
+                }, [field](uint32_t value) { setTaskbarOption(field, value); });
+                color->resetTo(0);
+                return color;
+            };
+            static const auto played = bind("settings#taskbarPlayedColor", &TaskbarLyrics::Options::played);
+            static const auto unplayed = bind("settings#taskbarUnplayedColor", &TaskbarLyrics::Options::unplayed);
+            lyricsColorRow(y, blocked, "任务栏歌词颜色", played, unplayed);
+        }
+
+        std::vector<Row> taskbarLyricsRows() {
+            using TaskbarLyrics::Options;
+            using TaskbarLyrics::Position;
+            auto select = []<typename T>(std::string id, const char* label, T Options::*field,
+                                         std::vector<std::pair<T, std::string>> choices, const char* keywords) {
+                auto binding = ModeBinding::mapped<T>(
+                        id, [field] { return TaskbarLyrics::options().*field; },
+                        [field](T value) { setTaskbarOption(field, value); }, std::move(choices));
+                return Row::select(id, label, [binding] { return binding; }, keywords);
+            };
+            auto toggle = [](const char* id, const char* label, bool Options::*field, const char* keywords) {
+                return Row::toggle(id, label, [field] { return TaskbarLyrics::options().*field; },
+                                   [field](bool value) { setTaskbarOption(field, value); }, keywords);
+            };
+            std::vector<std::pair<int, std::string>> opacity;
+            for (int percent = 100; percent >= 10; percent -= 10) {
+                opacity.emplace_back(percent, std::to_string(percent) + "%");
+            }
+            return {
+                    Row::toggle("settings#taskbarLyrics", "显示任务栏歌词（仅主屏横向任务栏）",
+                                TaskbarLyrics::enabled, TaskbarLyrics::setEnabled, "显示 开关 Windows taskbar lyrics"),
+                    select("settings#taskbarPosition", "显示位置", &Options::position,
+                           {{Position::Auto, "自动"}, {Position::Left, "靠左"}, {Position::Right, "靠右"}},
+                           "任务栏 对齐 左侧 右侧 自动 position"),
+                    select("settings#taskbarWidth", "最大宽度", &Options::maxWidth,
+                           {{240, "240 px"}, {300, "300 px"}, {360, "360 px"}, {420, "420 px"}, {480, "480 px"}},
+                           "任务栏 宽度 长度 width"),
+                    select("settings#taskbarFontSize", "歌词字号", &Options::fontSize,
+                           {{12, "小"}, {14, "标准"}, {16, "大"}}, "任务栏 字体 大小 font size"),
+                    select("settings#taskbarOpacity", "文字不透明度", &Options::opacity, std::move(opacity),
+                           "任务栏 歌词 透明度 opacity"),
+                    Row::custom("settings#taskbarColor", "任务栏歌词颜色", "已播 未播 高亮 配色 color",
+                                taskbarLyricsColorRow, RowKind::Color),
+                    toggle("settings#taskbarCover", "显示专辑封面", &Options::cover, "任务栏 图片 cover"),
+                    toggle("settings#taskbarTranslation", "优先显示翻译", &Options::translation,
+                           "任务栏 歌词 双语 原文 下一句 translation"),
+                    toggle("settings#taskbarHighlight", "逐字高亮", &Options::highlight, "任务栏 歌词 卡拉 OK highlight"),
+                    toggle("settings#taskbarControls", "悬停时显示播放控制", &Options::controls,
+                           "任务栏 鼠标 暂停 上一首 下一首 hover controls"),
+                    Row::action("settings#taskbarReset", "恢复任务栏歌词默认设置", "恢复", Icon::REFRESH,
+                                [] { TaskbarLyrics::setOptions({}); }, "重置 还原 reset"),
+            };
+        }
+#endif
     }
 
     void requestRevealTools() {
@@ -920,12 +993,8 @@ namespace SettingsScreen::detail {
 #if defined(_WIN32)
                 {"appMode.taskbar", "任务栏歌词",
                  [] {
-                     return std::vector<Row>{
-                             Row::toggle(
-                                     "settings#taskbarLyrics", "显示任务栏歌词（仅主屏横向任务栏）",
-                                     TaskbarLyrics::enabled, TaskbarLyrics::setEnabled,
-                                     "显示 开关 任务栏 歌词 Windows taskbar lyrics"),
-                     };
+                     static const auto rows = taskbarLyricsRows();
+                     return rows;
                  }},
 #endif
                 {"appMode.mini", "迷你模式",

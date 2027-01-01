@@ -68,7 +68,15 @@ namespace TaskbarLayout {
         }
     }
 
-    Placement query() {
+    bool lightTheme() {
+        DWORD light = 0;
+        DWORD size = sizeof(light);
+        RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                     L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size);
+        return light != 0;
+    }
+
+    Placement query(TaskbarLyrics::Position position, int maxWidth) {
         Placement result;
         HWND bar = FindWindowW(L"Shell_TrayWnd", nullptr);
         if (!bar || !IsWindowVisible(bar) || !GetWindowRect(bar, &result.bounds) ||
@@ -85,7 +93,8 @@ namespace TaskbarLayout {
         if (occupied.empty()) {
             return {};
         }
-        result.alignRight = iconsOnLeft(bar);
+        const bool left = iconsOnLeft(bar);
+        result.alignRight = position == TaskbarLyrics::Position::Auto ? left : position == TaskbarLyrics::Position::Right;
         HWND tray = FindWindowExW(bar, nullptr, L"TrayNotifyWnd", nullptr);
         RECT rect = {};
         if (tray && GetWindowRect(tray, &rect)) {
@@ -95,12 +104,8 @@ namespace TaskbarLayout {
                 result.trayBounds = rect;
             }
         }
-        result.slot = findSlot(result.bounds, std::move(occupied), result.dpi, result.alignRight);
-        DWORD light = 0;
-        DWORD size = sizeof(light);
-        RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-                     L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size);
-        result.light = light != 0;
+        result.slot = findSlot(result.bounds, std::move(occupied), result.dpi, left, result.alignRight, maxWidth);
+        result.light = lightTheme();
         return result;
     }
 

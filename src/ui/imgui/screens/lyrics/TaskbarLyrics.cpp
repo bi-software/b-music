@@ -6,6 +6,7 @@
 #include "app/system/AsyncTasks.h"
 #include "app/system/Config.h"
 #include "app/system/Json.h"
+#include "ui/imgui/panel/NewUi.h"
 #include "ui/imgui/panel/UiFont.h"
 #include "ui/imgui/panel/UiRender.h"
 #include "ui/imgui/screens/lyrics/LyricSurface.h"
@@ -13,6 +14,7 @@
 #include "ui/imgui/screens/lyrics/TaskbarLayout.h"
 #include "ui/imgui/screens/shell/Covers.h"
 #include "ui/imgui/screens/shell/SvgIcon.h"
+#include "ui/imgui/theme/ColorMath.h"
 
 #include <algorithm>
 #include <array>
@@ -41,6 +43,52 @@ namespace TaskbarLyrics {
         bool querying = false;
         bool moving = false;
         int enabledState = -1;
+        bool pendingSave = false;
+        uint32_t fallbackInk = 0;
+
+        Options readOptions() {
+            Options value;
+            const auto& doc = Config::data();
+            auto it = doc.find("taskbarLyricsOptions");
+            if (it == doc.end() || !it->is_object()) {
+                return value;
+            }
+            int position = Json::integer(*it, "position");
+            if (position == (int) Position::Left || position == (int) Position::Right) {
+                value.position = (Position) position;
+            }
+            int width = Json::integer(*it, "maxWidth");
+            if (width >= 240 && width <= 480 && width % 60 == 0) {
+                value.maxWidth = width;
+            }
+            int size = Json::integer(*it, "fontSize");
+            if (size == 12 || size == 14 || size == 16) {
+                value.fontSize = size;
+            }
+            int opacity = Json::integer(*it, "opacity");
+            if (opacity >= 10 && opacity <= 100 && opacity % 10 == 0) {
+                value.opacity = opacity;
+            }
+            ColorMath::parse(Json::text(*it, "played"), value.played);
+            ColorMath::parse(Json::text(*it, "unplayed"), value.unplayed);
+            value.cover = Json::boolean(*it, "cover", true);
+            value.translation = Json::boolean(*it, "translation", true);
+            value.highlight = Json::boolean(*it, "highlight", true);
+            value.controls = Json::boolean(*it, "controls", true);
+            return value;
+        }
+
+        Options& preferences() {
+            static Options value = readOptions();
+            return value;
+        }
+
+        void saveOptions() {
+            if (pendingSave) {
+                Config::save();
+                pendingSave = false;
+            }
+        }
 
         struct Motion {
             float value = 0, velocity = 0;
@@ -79,6 +127,7 @@ namespace TaskbarLyrics {
         float turn = 1.0f;
 
         struct Frame {
+            Options settings;
             Rows rows, info;
             std::int64_t song;
             int width, height;
@@ -200,8 +249,8 @@ namespace TaskbarLyrics {
             }
             layoutDirty = false;
             querying = true;
-            tasks.run([](std::stop_token) {
-                auto result = TaskbarLayout::query();
+            tasks.run([position = options().position, width = options().maxWidth](std::stop_token) {
+                auto result = TaskbarLayout::query(position, width);
                 return [result] { applyLayout(result); };
             }, [](const std::string&) {
                 return [] { applyLayout({}); };
@@ -237,9 +286,9 @@ namespace TaskbarLyrics {
                 height = h / scale;
                 side = std::min({32.0f, height, std::floor((width - 20) / 4)});
                 top = (height - side) * 0.5f;
-                textX = side + 8;
+                textX = options().cover ? side + 8 : 0;
                 travel = (side + 4) * 3 + 4;
-                font = std::min(14.0f, height * 0.4f);
+                font = std::min(14.0f, height * 0.4f) * options().fontSize / 14.0f;
                 secondary = font * (11.0f / 14.0f);
             }
 
@@ -263,7 +312,7 @@ namespace TaskbarLyrics {
             bool located = GetCursorPos(&mouse);
             lastMouse = mouse;
             float x = (placement.alignRight ? slot.right - 1 - mouse.x : mouse.x - slot.left) / l.scale;
-            bool inside = located && PtInRect(&slot, mouse) && x < std::max(normal, hoverWidth) &&
+            bool inside = f.settings.controls && located && PtInRect(&slot, mouse) && x < std::max(normal, hoverWidth) &&
                     TaskbarLayout::contains(placement.bar, mouse, window);
             hoverWidth = inside || pressed >= 0 ? std::max({hoverWidth, normal, expanded}) : 0;
             reveal.step(hoverWidth > 0 ? 1.0f : 0.0f, dt);
@@ -299,7 +348,7 @@ namespace TaskbarLyrics {
             if (f.cover) {
                 list->AddImageRounded(ImTextureRef((ImTextureID) f.cover), coverMin, coverMax,
                                       {0, 0}, {1, 1}, IM_COL32_WHITE, 6 * k);
-            } else {
+            } else if (f.settings.cover) {
                 ImU32 tile = f.light ? IM_COL32(0, 0, 0, 24) : IM_COL32(255, 255, 255, 32);
                 list->AddRectFilled(coverMin, coverMax, tile, 6 * k);
                 SvgIcon::draw(SvgIcon::Shape::AudioLines, f.left + s / 2, l.height / 2, s * 0.6f, ink);
@@ -335,9 +384,10 @@ namespace TaskbarLyrics {
             if (alpha <= 0 || rows.text[i].empty()) {
                 return;
             }
-            UiRender::alphaMul = alpha;
-            uint32_t primary = placement.light ? DARK_INK : LIGHT_INK;
-            uint32_t muted = (primary & 0x00FFFFFFu) | 0x80000000u;
+            const auto& settings = options();
+            UiRender::alphaMul = alpha * settings.opacity / 100.0f;
+            uint32_t primary = settings.played ? settings.played : defaultColor();
+            uint32_t muted = ColorMath::withAlpha(settings.unplayed ? settings.unplayed : defaultColor(), 128);
             uint32_t ink = UiRender::mix(muted, primary, emphasis);
             float size = i == 0 ? l.font : l.secondary;
             int family = hover && i == 0 ? UiFont::BOLD : UiFont::MEDIUM;
@@ -414,7 +464,11 @@ namespace TaskbarLyrics {
             rows.previewStart = cue.preview ? cue.preview->start : -1;
             rows.timed = true;
             rows.text[0] = line.text;
-            rows.text[1] = cue.preview ? cue.preview->text : line.translation;
+            if (cue.preview) {
+                rows.text[1] = cue.preview->text;
+            } else if (options().translation) {
+                rows.text[1] = line.translation;
+            }
             float room = l.width - l.textX - 4;
             float p = std::clamp((float) ((ms - line.start) / std::max(1, cue.span)), 0.0f, 1.0f);
             for (int i = 0; i < 2; ++i) {
@@ -427,7 +481,7 @@ namespace TaskbarLyrics {
                 float width = UiFont::width(text, UiFont::MEDIUM, size);
                 float overflow = std::max(0.0f, width - room);
                 float offset = overflow * std::clamp((p - 0.12f) / 0.76f, 0.0f, 1.0f);
-                if (i == 0 && !line.words.empty() && width > 0) {
+                if (i == 0 && options().highlight && !line.words.empty() && width > 0) {
                     float edge = wordEdge(cue, ms, size);
                     rows.highlight = std::clamp(edge / width, 0.0f, 1.0f) * (width + size * FEATHER_EM);
                     offset = std::clamp(edge - room * 0.55f, 0.0f, overflow);
@@ -450,13 +504,15 @@ namespace TaskbarLyrics {
             double ms = playback.sample(Player::position() * 1000.0, elapsed, Player::speed(), song.id,
                                         Player::seeks(), advancing);
             play.step(playing ? 0.0f : 1.0f, dt);
-            auto cover = Covers::texture(song.cover, (int) std::ceil(l.side * l.scale));
             Frame f = {};
+            f.settings = options();
             f.width = w;
             f.height = h;
             f.dpi = placement.dpi;
             f.fonts = UiFont::generation();
-            f.cover = cover;
+            if (f.settings.cover) {
+                f.cover = Covers::texture(song.cover, (int) std::ceil(l.side * l.scale));
+            }
             f.light = placement.light;
             f.play = play.value;
             f.down = pressed;
@@ -465,7 +521,7 @@ namespace TaskbarLyrics {
             Cue cue;
             auto state = Lyrics::state();
             if (state == Lyrics::State::Ready && Lyrics::song() == song.id && Lyrics::synced()) {
-                cue = timeline.at(song.id, Lyrics::revision(), Lyrics::lines(), ms);
+                cue = timeline.at(song.id, Lyrics::revision(), Lyrics::lines(), ms, f.settings.translation);
             }
             moving = false;
             f.rows = cue.line ? lyrics(cue, l, ms, advancing) : f.info;
@@ -504,6 +560,51 @@ namespace TaskbarLyrics {
         }
     }
 
+    const Options& options() {
+        return preferences();
+    }
+
+    void setOptions(Options value) {
+        auto& current = preferences();
+        if (value == current) {
+            return;
+        }
+        if (current.position != value.position || current.maxWidth != value.maxWidth) {
+            invalidateLayout();
+        }
+        if (current.controls && !value.controls) {
+            if (window && GetCapture() == window) {
+                ReleaseCapture();
+            }
+            pressed = -1;
+            hoverWidth = 0;
+            reveal = {};
+        }
+        current = value;
+        auto& doc = Config::data();
+        if (value == Options{}) {
+            doc.erase("taskbarLyricsOptions");
+        } else {
+            doc["taskbarLyricsOptions"] = {
+                    {"position", (int) value.position}, {"maxWidth", value.maxWidth}, {"fontSize", value.fontSize},
+                    {"opacity", value.opacity}, {"played", value.played ? ColorMath::format(value.played) : ""},
+                    {"unplayed", value.unplayed ? ColorMath::format(value.unplayed) : ""},
+                    {"cover", value.cover}, {"translation", value.translation},
+                    {"highlight", value.highlight}, {"controls", value.controls}};
+        }
+        pendingSave = true;
+    }
+
+    uint32_t defaultColor() {
+        if (placement.bar) {
+            return placement.light ? DARK_INK : LIGHT_INK;
+        }
+        if (!fallbackInk) {
+            fallbackInk = TaskbarLayout::lightTheme() ? DARK_INK : LIGHT_INK;
+        }
+        return fallbackInk;
+    }
+
     bool enabled() {
         if (enabledState < 0) {
             enabledState = Json::boolean(Config::data(), "taskbarLyrics", false);
@@ -523,6 +624,7 @@ namespace TaskbarLyrics {
     }
 
     void invalidateLayout() {
+        fallbackInk = 0;
         layoutDirty = true;
         unchanged = 0;
     }
@@ -532,12 +634,15 @@ namespace TaskbarLyrics {
             return true;
         }
         POINT mouse = {};
-        return window && IsWindowVisible(window) && GetCursorPos(&mouse) &&
+        return window && IsWindowVisible(window) && options().controls && GetCursorPos(&mouse) &&
                 (mouse.x != lastMouse.x || mouse.y != lastMouse.y) &&
                 (hoverWidth > 0 || PtInRect(&placement.slot, mouse));
     }
 
     void frame() {
+        if (!NewUi::mouseDown) {
+            saveOptions();
+        }
         if (!enabled()) {
             return;
         }
@@ -563,7 +668,7 @@ namespace TaskbarLyrics {
         }
         static HWND lastFront = nullptr;
         HWND front = GetForegroundWindow();
-        if (front != lastFront && placement.alignRight) {
+        if (front != lastFront && (placement.alignRight || options().position == Position::Left)) {
             // Let Explorer finish animating a newly launched application's button.
             nextQuery = std::min(nextQuery, now + 400ms);
         }
@@ -576,6 +681,7 @@ namespace TaskbarLyrics {
     }
 
     void shutdown() {
+        saveOptions();
         tasks.stop();
         if (window) {
             DestroyWindow(window);

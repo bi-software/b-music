@@ -50,7 +50,7 @@ namespace TaskbarLyrics {
         bool loaded = false;
 
     public:
-        Cue at(std::int64_t id, unsigned version, const std::vector<Lyrics::Line>& lines, double ms) {
+        Cue at(std::int64_t id, unsigned version, const std::vector<Lyrics::Line>& lines, double ms, bool translation) {
             if (!loaded || id != song || version != revision) {
                 entries.clear();
                 for (size_t i = 0; i < lines.size(); ++i) {
@@ -74,7 +74,7 @@ namespace TaskbarLyrics {
             const auto& line = lines[*std::prev(next)];
             const auto* following = next == entries.end() ? nullptr : &lines[*next];
             int span = line.duration > 0 ? line.duration : following ? following->start - line.start : 5000;
-            return {&line, line.translation.empty() ? following : nullptr, span};
+            return {&line, !translation || line.translation.empty() ? following : nullptr, span};
         }
     };
 }

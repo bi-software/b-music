@@ -1,6 +1,8 @@
 #pragma once
 
 #if defined(_WIN32)
+#include "ui/imgui/screens/lyrics/TaskbarLyrics.h"
+
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -29,7 +31,8 @@ namespace TaskbarLayout {
         }
     };
 
-    inline RECT findSlot(RECT bar, std::vector<RECT> occupied, UINT dpi, bool iconsOnLeft) {
+    inline RECT findSlot(RECT bar, std::vector<RECT> occupied, UINT dpi, bool iconsOnLeft,
+                         bool alignRight, int maxWidth) {
         auto px = [dpi](int value) { return MulDiv(value, dpi, 96); };
         const LONG gap = px(8);
         const LONG height = std::min<LONG>(px(36), bar.bottom - bar.top - px(4));
@@ -50,9 +53,9 @@ namespace TaskbarLayout {
             LONG right = item.left - gap;
             LONG room = right - left - reserve;
             if (room >= px(128)) {
-                LONG width = std::min<LONG>(room, px(360));
-                if (!iconsOnLeft) {
-                    return {left, top, left + width, top + height};
+                LONG width = std::min<LONG>(room, px(maxWidth));
+                if (!alignRight) {
+                    return {left + reserve, top, left + reserve + width, top + height};
                 }
                 slot = {right - width, top, right, top + height};
             }
@@ -61,7 +64,8 @@ namespace TaskbarLayout {
         return slot;
     }
 
-    Placement query();
+    bool lightTheme();
+    Placement query(TaskbarLyrics::Position position, int maxWidth);
     bool current(const Placement& placement);
     bool contains(HWND bar, POINT point, HWND overlay = nullptr);
     bool visible(const Placement& placement);
