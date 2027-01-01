@@ -286,7 +286,6 @@ namespace Page {
             ink = UiRender::color(250, 214, 147);
             UiRender::roundRectGradient(left, top, w, plateH, plateH * 0.5f, UiRender::color(50, 44, 37),
                                         UiRender::color(20, 20, 23));
-            UiRender::outline(left, top, w, plateH, plateH * 0.5f, UiRender::color(218, 172, 106, 165));
         } else {
             ink = UiRender::color(82, 50, 16);
             UiRender::roundRectGradient(left, top, w, plateH, plateH * 0.5f, UiRender::color(250, 228, 184),
