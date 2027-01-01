@@ -17,6 +17,7 @@
 namespace SoundEffects {
 
     namespace {
+        using Account::Membership;
         using Clock = std::chrono::steady_clock;
         using Preset = b_music_base_ncm::audio::EffectPreset;
         using Permit = b_music_base_ncm::SoundEffectPermit;
@@ -30,7 +31,6 @@ namespace SoundEffects {
                                                                          {Preference::Live, "live"}};
         constexpr const char* EMOTION_NAMES[] = {"默认", "狂欢", "热血", "活力", "欢快", "甜蜜", "自信", "浪漫",
                                                  "放松", "治愈", "平静", "思念", "孤独", "悲伤", "苦情", "抑郁"};
-        constexpr int SVIP = 15;
         constexpr std::chrono::seconds RETRY{60};
         constexpr std::chrono::hours RECHECK{6};
 
@@ -89,11 +89,65 @@ namespace SoundEffects {
             AudioOutput::setEffect(nullptr);
         }
 
-        std::string refusal(int vipType) {
-            if (vipType == SVIP) {
-                return "开通 SVIP 后可以使用这个音效";
+        Membership tierOf(int vipType) {
+            constexpr int SVIP_TYPE = 15;
+            if (vipType == SVIP_TYPE) {
+                return Membership::Svip;
             }
-            return vipType > 0 ? "开通 VIP 后可以使用这个音效" : "这个音效现在不能使用";
+            return vipType > 0 ? Membership::Vip : Membership::Unknown;
+        }
+
+        std::string refusal(int vipType) {
+            switch (tierOf(vipType)) {
+                case Membership::Svip: return "开通 SVIP 后可以使用这个音效";
+                case Membership::Vip: return "开通 VIP 后可以使用这个音效";
+                default: return "这个音效现在不能使用";
+            }
+        }
+
+        Membership& bannerTier(std::int64_t id) {
+            return id == MASTER ? effects.masterTier : effects.emotionTier;
+        }
+
+        bool sameAccount(std::uint64_t session, std::int64_t user) {
+            return session == knownSession && session == MusicApi::sessionId() && user == knownUser &&
+                    user == Account::profile().userId;
+        }
+
+        void updateRequirement(std::int64_t id, const Permit& permit) {
+            auto tier = tierOf(permit.vip_type);
+            if (tier == Membership::Unknown) {
+                return;
+            }
+            if (id == MASTER || id == EMOTION) {
+                bannerTier(id) = tier;
+            }
+            for (auto& item : effects.items) {
+                if (item.id == id) {
+                    item.vip_type = permit.vip_type;
+                    break;
+                }
+            }
+        }
+
+        void loadBannerTier(std::int64_t id) {
+            auto& tier = bannerTier(id);
+            if (tier != Membership::Unknown) {
+                return;
+            }
+            for (const auto& item : effects.items) {
+                if (item.id == id && item.vip_type > 0) {
+                    tier = tierOf(item.vip_type);
+                    return;
+                }
+            }
+            MusicApi::request<Permit>([id](MusicApi::Client& client) { return client.check_sound_effect(id); },
+                                      [id, session = knownSession, user = knownUser](MusicApi::Result<Permit> result) {
+                                          if (result && sameAccount(session, user) &&
+                                              bannerTier(id) == Membership::Unknown) {
+                                              updateRequirement(id, *result);
+                                          }
+                                      });
         }
 
         void revoke() {
@@ -168,6 +222,7 @@ namespace SoundEffects {
                             }
                             return;
                         }
+                        updateRequirement(id, result->permit);
                         if (!result->permit.can_use) {
                             if (byUser) {
                                 Notices::add(Notices::Kind::Failed, refusal(result->permit.vip_type), 4000);
@@ -209,8 +264,12 @@ namespace SoundEffects {
             checkAt = Clock::now() + RECHECK;
             MusicApi::request<Permit>(
                     [id = applied](MusicApi::Client& client) { return client.check_sound_effect(id); },
-                    [ticket = serial](MusicApi::Result<Permit> result) {
-                        if (ticket == serial && result && !result->can_use) {
+                    [ticket = serial, id = applied](MusicApi::Result<Permit> result) {
+                        if (ticket != serial || !result) {
+                            return;
+                        }
+                        updateRequirement(id, *result);
+                        if (!result->can_use) {
                             ++serial;
                             revoke();
                         }
@@ -361,6 +420,13 @@ namespace SoundEffects {
         return effects;
     }
 
+    Account::Membership requiredMembership(const Item& item) {
+        if ((item.id == MASTER || item.id == EMOTION) && bannerTier(item.id) != Membership::Unknown) {
+            return bannerTier(item.id);
+        }
+        return tierOf(item.vip_type);
+    }
+
     bool available() {
         return MusicApi::ready() && Account::signedIn();
     }
@@ -374,7 +440,7 @@ namespace SoundEffects {
         MusicApi::request<std::vector<Item>>(
                 [](MusicApi::Client& client) { return client.get_sound_effects(); },
                 [session = MusicApi::sessionId(), user = knownUser](MusicApi::Result<std::vector<Item>> result) {
-                    if (session != knownSession || user != knownUser) {
+                    if (!sameAccount(session, user)) {
                         return;
                     }
                     effects.loading = false;
@@ -383,6 +449,12 @@ namespace SoundEffects {
                         return;
                     }
                     effects.items = std::move(*result);
+                    if (!effects.items.empty()) {
+                        loadBannerTier(MASTER);
+                        if (EmotionPresets::installed()) {
+                            loadBannerTier(EMOTION);
+                        }
+                    }
                 });
     }
 

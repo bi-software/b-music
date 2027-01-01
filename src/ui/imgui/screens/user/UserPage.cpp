@@ -86,10 +86,18 @@ namespace UserPage {
             float room = std::max(0.0f, right - x);
             std::string level = detail.level > 0 ? "Lv." + std::to_string(detail.level) : std::string();
             float levelW = level.empty() ? 0.0f : UiFont::width(level, UiFont::MEDIUM, UiWidgets::TEXT_SMALL) + 24.0f;
-            std::string name = UiFont::fitEnd(detail.nickname, UiFont::BOLD, TITLE_SIZE, std::max(0.0f, room - levelW));
+            auto badge = self(detail.id) ? Page::memberBadge(Account::profile()) : Page::MemberBadge{};
+            float badgeW = badge.width(false);
+            bool showBadge = badgeW > 0.0f && room >= levelW + badgeW + 10.0f + TITLE_SIZE;
+            float nameW = room - levelW - (showBadge ? badgeW + 10.0f : 0.0f);
+            std::string name = UiFont::fitEnd(detail.nickname, UiFont::BOLD, TITLE_SIZE, std::max(0.0f, nameW));
             UiSelection::textLine(name, x, y, TITLE_H, UiTheme::textPrimary(), UiFont::BOLD, TITLE_SIZE);
+            float tagX = x + UiFont::width(name, UiFont::BOLD, TITLE_SIZE) + 10.0f;
+            if (showBadge) {
+                badge.draw(tagX, y + TITLE_H * 0.5f, false);
+                tagX += badgeW + 10.0f;
+            }
             if (!level.empty()) {
-                float tagX = x + UiFont::width(name, UiFont::BOLD, TITLE_SIZE) + 10.0f;
                 Page::tag(level, tagX, y + TITLE_H * 0.5f - Page::ROW_H * 0.5f, UiTheme::surfaceRaised(),
                           UiTheme::textSecondary());
             }

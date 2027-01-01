@@ -112,7 +112,7 @@ namespace MusicRows {
     void truncatedTooltip(const std::string& full, const std::string& shown, float x, float y, float w, float h,
                           bool blocked = false);
     float queueTitle(const MusicSearch::Song& song, bool missing, float x, float y, float h, float room, int font,
-                     uint32_t ink, bool blocked = false);
+                     uint32_t ink, bool blocked = false, bool light = UiTheme::isLight());
     std::string clock(std::int64_t ms);
     std::string amount(std::int64_t value);
     std::string day(std::int64_t ms);
@@ -124,7 +124,6 @@ namespace MusicRows {
 
     CoverBox cover(const std::string& url, float x, float y, float size, float radius, int glyph);
     void prefetch(const std::string& url);
-    void vipMark(float x, float centerY, bool light);
     uint32_t coverTint(const std::string& url, float size);
     float marked(const std::string& text, const std::string& highlight, float x, float y, float h, float room,
                  float size, uint32_t ink, int family, bool selectable = false, bool* truncated = nullptr);

@@ -1,4 +1,5 @@
 #include "ui/imgui/screens/shell/Page.h"
+#include "app/music/Account.h"
 #include "ui/imgui/screens/music/SongSelection.h"
 #include "ui/imgui/panel/Icon.h"
 #include "ui/imgui/screens/shell/MainWindow.h"
@@ -30,20 +31,22 @@
 namespace Page {
 
     namespace {
-        constexpr float BADGE_PAD = 5.0f;
         constexpr float PLATE_PAD = 7.0f;
         constexpr float PLATE_GAP = 3.0f;
         constexpr float PLATE_H = 16.0f;
         constexpr float CROWN_PAD = 6.5f;
         constexpr float CROWN_SIZE = 12.8f;
-        constexpr float CROWN_STROKE = 1.1f;
         constexpr float CROWN_INK = 22.0f / 24.0f;
         constexpr float CROWN_GAP = 3.5f;
         constexpr float CROWN_TEXT = 10.0f;
         float occluder[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
-        float badgeSize(bool compact) {
-            return compact ? UiWidgets::TEXT_CAPTION : UiWidgets::TEXT_SMALL;
+        const char* memberLabel(Account::Membership tier) {
+            return tier == Account::Membership::Svip ? "SVIP" : "VIP";
+        }
+
+        bool activeMember(Account::Membership tier) {
+            return tier == Account::Membership::Vip || tier == Account::Membership::Svip;
         }
 
         float crownSize() {
@@ -229,58 +232,81 @@ namespace Page {
         UiRender::textY(text, x, y, ROW_H, UiTheme::textPrimary(), UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
     }
 
-    float MemberBadge::width(bool compact) const {
-        if (text.empty()) {
-            return 0.0f;
+    float memberMarkWidth(Account::Membership tier) {
+        return activeMember(tier) ? 10.0f : 0.0f;
+    }
+
+    void memberMark(Account::Membership tier, float x, float centerY, bool light) {
+        float w = memberMarkWidth(tier);
+        if (tier == Account::Membership::Vip) {
+            uint32_t gold = light ? UiRender::color(162, 105, 18) : UiRender::color(248, 204, 120);
+            SvgIcon::draw(SvgIcon::Shape::VipSparkle, x + w * 0.5f, centerY, w, gold, true);
+        } else if (tier == Account::Membership::Svip) {
+            uint32_t ink = light ? UiRender::color(179, 134, 50, 235) : UiRender::color(226, 195, 132, 235);
+            SvgIcon::draw(SvgIcon::Shape::Sparkle, x + w * 0.5f, centerY, w, ink, true);
         }
-        if (plated && compact) {
+    }
+
+    MemberBadge memberBadge(const Account::Profile& profile) {
+        if (profile.userId <= 0 || profile.membership == Account::Membership::Unknown) {
+            return {};
+        }
+        return {profile.membership, profile.vipLevel > 0 ? std::to_string(profile.vipLevel) : std::string()};
+    }
+
+    float MemberBadge::width(bool compact) const {
+        if (!activeMember(tier)) {
+            return compact || level.empty() ? 0.0f
+                                            : UiFont::width("VIP" + level, UiFont::BOLD, UiWidgets::TEXT_SMALL) + 10.0f;
+        }
+        if (compact) {
             return UiRender::snapLayout(CROWN_PAD * 2.0f + crownContent(level));
         }
-        if (plated) {
-            float size = badgeSize(compact);
-            float levelW = level.empty() ? 0.0f : PLATE_GAP + UiFont::width(level, UiFont::STRONG, size);
-            return UiRender::snapLayout(UiFont::width(text, UiFont::STRONG, size) + levelW + PLATE_PAD * 2.0f);
-        }
-        return UiFont::width(text, UiFont::BOLD, badgeSize(compact)) + BADGE_PAD * 2.0f;
+        float size = UiWidgets::TEXT_SMALL;
+        float levelW = level.empty() ? 0.0f : PLATE_GAP + UiFont::width(level, UiFont::STRONG, size);
+        return UiRender::snapLayout(UiFont::width(memberLabel(tier), UiFont::STRONG, size) + levelW + PLATE_PAD * 2.0f);
     }
 
     void MemberBadge::draw(float x, float centerY, bool compact) const {
-        if (text.empty()) {
+        float w = width(compact);
+        if (w <= 0.0f) {
             return;
         }
-        float w = width(compact);
-        if (plated) {
-            float plateH = compact ? PLATE_H : 18.0f;
-            float left = UiRender::snapLayout(x);
-            float top = UiRender::snapLayout(centerY - plateH * 0.5f);
-            uint32_t dark = UiRender::color(82, 50, 16);
+        float plateH = compact ? PLATE_H : 18.0f;
+        float left = UiRender::snapLayout(x);
+        float top = UiRender::snapLayout(centerY - plateH * 0.5f);
+        if (!activeMember(tier)) {
+            UiRender::roundRect(left, top, w, plateH, 6.0f, UiTheme::surfaceRaised());
+            UiRender::textY("VIP" + level, left + 5.0f, top, plateH, UiTheme::textMuted(), UiFont::BOLD,
+                            UiWidgets::TEXT_SMALL);
+            return;
+        }
+        uint32_t ink;
+        if (tier == Account::Membership::Vip) {
+            ink = UiRender::color(250, 214, 147);
+            UiRender::roundRectGradient(left, top, w, plateH, plateH * 0.5f, UiRender::color(50, 44, 37),
+                                        UiRender::color(20, 20, 23));
+        } else {
+            ink = UiRender::color(82, 50, 16);
             UiRender::roundRectGradient(left, top, w, plateH, plateH * 0.5f, UiRender::color(250, 228, 184),
                                         UiRender::color(218, 172, 106));
-            if (compact) {
-                float crown = crownSize();
-                float cursor = left + (w - crownContent(level)) * 0.5f;
-                SvgIcon::draw(SvgIcon::Shape::Sparkle, cursor + crown * CROWN_INK * 0.5f, top + plateH * 0.5f, crown,
-                              dark, true);
-                if (!level.empty()) {
-                    UiRender::textLine(level, cursor + crown * CROWN_INK + CROWN_GAP, top, plateH, dark, UiFont::STRONG,
-                                       CROWN_TEXT);
-                }
-                return;
-            }
-            float size = badgeSize(compact);
-            UiRender::textLine(text, left + PLATE_PAD, top, plateH, dark, UiFont::STRONG, size);
-            if (!level.empty()) {
-                float levelX = left + PLATE_PAD + UiFont::width(text, UiFont::STRONG, size) + PLATE_GAP;
-                UiRender::textLine(level, levelX, top, plateH, dark, UiFont::STRONG, size);
-            }
-            return;
         }
-        float h = compact ? 15.0f : 18.0f;
-        float y = centerY - h * 0.5f;
-        uint32_t fill = active ? UiRender::color(240, 206, 150) : UiTheme::surfaceRaised();
-        uint32_t ink = active ? UiRender::color(96, 62, 22) : UiTheme::textMuted();
-        UiRender::roundRect(x, y, w, h, compact ? 5.0f : 6.0f, fill);
-        UiRender::textY(text, x + BADGE_PAD, y, h, ink, UiFont::BOLD, badgeSize(compact));
+        float levelX;
+        if (compact) {
+            float crown = crownSize();
+            float cursor = left + (w - crownContent(level)) * 0.5f;
+            SvgIcon::draw(SvgIcon::Shape::Sparkle, cursor + crown * CROWN_INK * 0.5f, top + plateH * 0.5f, crown, ink,
+                          true);
+            levelX = cursor + crown * CROWN_INK + CROWN_GAP;
+        } else {
+            const char* text = memberLabel(tier);
+            UiRender::textLine(text, left + PLATE_PAD, top, plateH, ink, UiFont::STRONG, UiWidgets::TEXT_SMALL);
+            levelX = left + PLATE_PAD + UiFont::width(text, UiFont::STRONG, UiWidgets::TEXT_SMALL) + PLATE_GAP;
+        }
+        if (!level.empty()) {
+            UiRender::textLine(level, levelX, top, plateH, ink, UiFont::STRONG,
+                               compact ? CROWN_TEXT : UiWidgets::TEXT_SMALL);
+        }
     }
 
     float tag(const std::string& text, float x, float rowY, uint32_t fill, uint32_t ink, float padding) {

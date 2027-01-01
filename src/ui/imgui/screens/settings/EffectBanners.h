@@ -5,6 +5,7 @@ namespace EffectBanners {
     constexpr float HEIGHT = 116.0f;
 
     void reset();
+    const char* title();
     void draw(float x, float y, float w, bool inside);
     bool editing();
     void closeEditor();

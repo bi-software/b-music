@@ -63,7 +63,8 @@ namespace SvgIcon {
         Sparkle,
         Download,
         Check,
-        Sort
+        Sort,
+        VipSparkle
     };
 
     constexpr float STROKE = 1.6f;

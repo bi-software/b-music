@@ -1,5 +1,7 @@
 #pragma once
 
+#include "app/music/Account.h"
+
 #include <core/audio/effects.hpp>
 #include <core/base/types.hpp>
 
@@ -28,9 +30,12 @@ namespace SoundEffects {
         std::vector<Item> items;
         bool loading = false;
         std::string problem;
+        Account::Membership masterTier = Account::Membership::Unknown;
+        Account::Membership emotionTier = Account::Membership::Unknown;
     };
 
     const List& list();
+    Account::Membership requiredMembership(const Item& item);
     void load();
     bool available();
     bool enabled();
