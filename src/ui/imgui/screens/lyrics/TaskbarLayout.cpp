@@ -2,6 +2,7 @@
 
 #if defined(_WIN32)
 #include <UIAutomation.h>
+#include <utility>
 #include <wrl/client.h>
 
 namespace TaskbarLayout {
@@ -52,14 +53,18 @@ namespace TaskbarLayout {
                 }
                 occupied.push_back(rect);
             }
-            if (!occupied.empty()) {
-                HWND tray = FindWindowExW(bar, nullptr, L"TrayNotifyWnd", nullptr);
-                RECT rect = {};
-                if (tray && GetWindowRect(tray, &rect)) {
-                    occupied.push_back(rect);
-                }
-            }
             return occupied;
+        }
+
+        bool iconsOnLeft(HWND bar) {
+            DWORD align = 0;
+            DWORD size = sizeof(align);
+            if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+                             L"TaskbarAl", RRF_RT_REG_DWORD, nullptr, &align, &size) == ERROR_SUCCESS) {
+                return align == 0;
+            }
+            // The classic taskbar has a separate Start window and no alignment setting.
+            return FindWindowExW(bar, nullptr, L"Start", nullptr) != nullptr;
         }
     }
 
@@ -76,7 +81,21 @@ namespace TaskbarLayout {
         if (!result.dpi || (FAILED(com.result) && com.result != RPC_E_CHANGED_MODE)) {
             return {};
         }
-        result.slot = leftSlot(result.bounds, buttons(bar), result.dpi);
+        auto occupied = buttons(bar);
+        if (occupied.empty()) {
+            return {};
+        }
+        const bool alignRight = iconsOnLeft(bar);
+        HWND tray = FindWindowExW(bar, nullptr, L"TrayNotifyWnd", nullptr);
+        RECT rect = {};
+        if (tray && GetWindowRect(tray, &rect)) {
+            occupied.push_back(rect);
+            if (alignRight) {
+                result.tray = tray;
+                result.trayBounds = rect;
+            }
+        }
+        result.slot = findSlot(result.bounds, std::move(occupied), result.dpi, alignRight);
         DWORD light = 0;
         DWORD size = sizeof(light);
         RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
@@ -87,8 +106,12 @@ namespace TaskbarLayout {
 
     bool current(const Placement& placement) {
         RECT bounds = {};
-        return IsWindowVisible(placement.bar) && GetWindowRect(placement.bar, &bounds) &&
-                EqualRect(&placement.bounds, &bounds);
+        if (!IsWindowVisible(placement.bar) || !GetWindowRect(placement.bar, &bounds) ||
+            !EqualRect(&placement.bounds, &bounds)) {
+            return false;
+        }
+        return !placement.tray ||
+                (GetWindowRect(placement.tray, &bounds) && EqualRect(&placement.trayBounds, &bounds));
     }
 
     bool contains(HWND bar, POINT point, HWND overlay) {

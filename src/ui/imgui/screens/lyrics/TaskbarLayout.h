@@ -13,18 +13,21 @@ namespace TaskbarLayout {
 
     struct Placement {
         HWND bar = nullptr;
+        HWND tray = nullptr;
         RECT bounds = {};
+        RECT trayBounds = {};
         RECT slot = {};
         UINT dpi = 96;
         bool light = false;
 
         bool operator==(const Placement& other) const {
-            return bar == other.bar && dpi == other.dpi && light == other.light &&
-                    EqualRect(&bounds, &other.bounds) && EqualRect(&slot, &other.slot);
+            return bar == other.bar && tray == other.tray && dpi == other.dpi && light == other.light &&
+                    EqualRect(&bounds, &other.bounds) && EqualRect(&trayBounds, &other.trayBounds) &&
+                    EqualRect(&slot, &other.slot);
         }
     };
 
-    inline RECT leftSlot(RECT bar, std::vector<RECT> occupied, UINT dpi) {
+    inline RECT findSlot(RECT bar, std::vector<RECT> occupied, UINT dpi, bool iconsOnLeft) {
         auto px = [dpi](int value) { return MulDiv(value, dpi, 96); };
         const LONG gap = px(8);
         const LONG height = std::min<LONG>(px(36), bar.bottom - bar.top - px(4));
@@ -32,20 +35,28 @@ namespace TaskbarLayout {
             return {};
         }
         std::sort(occupied.begin(), occupied.end(), [](RECT a, RECT b) { return a.left < b.left; });
+        // Leave space for another application button while Explorer updates the task list.
+        const LONG reserve = iconsOnLeft ? px(48) : 0;
+        RECT slot = {};
         LONG left = bar.left + gap;
         LONG top = (bar.top + bar.bottom - height) / 2;
         occupied.push_back({bar.right, bar.top, bar.right, bar.bottom});
         for (const RECT& item : occupied) {
-            if (item.bottom <= bar.top || item.top >= bar.bottom || item.left > bar.right) {
+            if (item.bottom <= bar.top || item.top >= bar.bottom || item.left > bar.right || item.right <= bar.left) {
                 continue;
             }
-            LONG room = item.left - gap - left;
+            LONG right = item.left - gap;
+            LONG room = right - left - reserve;
             if (room >= px(128)) {
-                return {left, top, left + std::min<LONG>(room, px(360)), top + height};
+                LONG width = std::min<LONG>(room, px(360));
+                if (!iconsOnLeft) {
+                    return {left, top, left + width, top + height};
+                }
+                slot = {right - width, top, right, top + height};
             }
             left = std::max(left, item.right + gap);
         }
-        return {};
+        return slot;
     }
 
     Placement query();

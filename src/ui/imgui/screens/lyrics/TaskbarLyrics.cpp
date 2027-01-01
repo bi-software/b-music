@@ -550,6 +550,10 @@ namespace TaskbarLyrics {
         }
         static HWND lastFront = nullptr;
         HWND front = GetForegroundWindow();
+        if (front != lastFront && placement.tray) {
+            // Let Explorer finish animating a newly launched application's button.
+            nextQuery = std::min(nextQuery, now + 400ms);
+        }
         if (restoreOrder || !IsWindowVisible(window) || front != lastFront) {
             lastFront = front;
             restoreOrder = false;
