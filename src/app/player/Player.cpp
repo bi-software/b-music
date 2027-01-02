@@ -181,9 +181,16 @@ namespace Player {
         constexpr double BLEND_LEAD_MS = 75000.0;
         constexpr double BLEND_MARGIN_MS = 400.0;
         constexpr double BLEND_CUT_MS = 30.0;
+        constexpr double SLEEP_FADE_SECONDS = 5.0;
         Blend blend;
         std::shared_ptr<MediaSession> fading;
         bool automixEnabled = false;
+        bool crossfadeEnabled = false;
+        int crossfadeSeconds = 5;
+        int sleepMinutes = 0;
+        int sleepSongs = 0;
+        std::optional<std::chrono::steady_clock::time_point> sleepDeadline;
+        bool sleepFading = false;
         PreviousAction prevAction = PreviousAction::Restart;
         LocalHijackMode hijackMode = LocalHijackMode::Always;
         bool playReportEnabled = true;
@@ -527,6 +534,32 @@ namespace Player {
             AudioOutput::setVolume(mute ? 0.0f : volumeLevel * volumeLevel);
         }
 
+        void cancelSleepFade() {
+            if (sleepFading) {
+                sleepMinutes = 0;
+                sleepSongs = 0;
+                sleepDeadline.reset();
+            }
+            sleepFading = false;
+            AudioOutput::cancelFadeOut();
+        }
+
+        void startSleepFade() {
+            if (sleepFading) {
+                return;
+            }
+            sleepFading = true;
+            sleepDeadline.reset();
+            AudioOutput::startFadeOut(SLEEP_FADE_SECONDS);
+        }
+
+        void clearSleepTimer() {
+            sleepMinutes = 0;
+            sleepSongs = 0;
+            sleepDeadline.reset();
+            cancelSleepFade();
+        }
+
         void dropBlend(bool audio) {
             if (audio) {
                 AudioOutput::unblend();
@@ -542,6 +575,14 @@ namespace Player {
             if (blend.stage == Blend::Stage::Armed) {
                 blend.stage = Blend::Stage::Planned;
             }
+        }
+
+        void invalidateBlend() {
+            ++blend.serial;
+            dropBlend(true);
+            blend.stage = Blend::Stage::Idle;
+            blend.toId = 0;
+            resetBlendLocal();
         }
 
         void harvestHeard(bool stopClock = false);
@@ -1437,6 +1478,8 @@ namespace Player {
             data["fade"] = fadeEnabled;
             data["playbackSpeed"] = playbackSpeed;
             data["automix"] = automixEnabled;
+            data["crossfade"] = crossfadeEnabled;
+            data["crossfadeSeconds"] = crossfadeSeconds;
             data["previousAction"] = (int) prevAction;
             data["localHijackMode"] = (int) hijackMode;
             data["playReport"] = playReportEnabled;
@@ -1697,6 +1740,13 @@ namespace Player {
         }
 
         void finished() {
+            if (sleepSongs == 1) {
+                startSleepFade();
+                return;
+            }
+            if (sleepSongs > 1) {
+                --sleepSongs;
+            }
             report("playend");
             if (original) {
                 advance(1, true);
@@ -1775,8 +1825,21 @@ namespace Player {
                 }
             }
 
+            const bool simpleCrossfade = crossfadeEnabled && !automixEnabled;
+            const int transitionSeconds = crossfadeSeconds;
             MusicApi::request<BlendMaterial>(
-                    [fromId, toId, quality, useLocal](MusicApi::Client& client) -> MusicApi::Result<BlendMaterial> {
+                    [fromId, toId, quality, useLocal, simpleCrossfade](MusicApi::Client& client) -> MusicApi::Result<BlendMaterial> {
+                        if (simpleCrossfade) {
+                            if (useLocal) {
+                                return BlendMaterial{};
+                            }
+                            std::int64_t ids[] = {toId};
+                            auto urls = client.get_songs_play_url(ids, (AudioLevel) quality, "flac");
+                            if (!urls) {
+                                return urls.error();
+                            }
+                            return BlendMaterial{{}, std::move(*urls)};
+                        }
                         std::int64_t pair[] = {fromId, toId};
                         auto features = client.get_song_features(pair);
                         if (!features) {
@@ -1793,7 +1856,8 @@ namespace Player {
                         return BlendMaterial{std::move(*features), std::move(*urls)};
                     },
                     [serial, fromId, toId, fromLength, toLength, quality, useLocal, localHijack, localDirect,
-                     localBitrateKbps, localPath, localLabel](MusicApi::Result<BlendMaterial> result) mutable {
+                      localBitrateKbps, localPath, localLabel, simpleCrossfade, transitionSeconds](
+                            MusicApi::Result<BlendMaterial> result) mutable {
                         if (serial != blend.serial || blend.stage != Blend::Stage::Planning) {
                             return;
                         }
@@ -1859,6 +1923,31 @@ namespace Player {
                             }
                         }
                         if (toLength <= 0.0) {
+                            return;
+                        }
+                        if (simpleCrossfade) {
+                            double overlap = std::min(fromLength, (double) transitionSeconds * 1000.0);
+                            b_music_base_ncm::audio::MixPlan plan;
+                            plan.strategy = b_music_base_ncm::audio::MixStrategy::Crossfade;
+                            plan.to_start_ms = std::max(0.0, fromLength - overlap);
+                            plan.prepare_ms = plan.to_start_ms;
+                            plan.switch_ms = fromLength;
+                            plan.to.mix_start_ms = 0.0;
+                            plan.to.mix_end_ms = overlap;
+                            plan.from.volume_times_ms = {plan.to_start_ms, fromLength};
+                            plan.from.volume_values = {1.0, 0.0};
+                            plan.to.volume_times_ms = {0.0, overlap};
+                            plan.to.volume_values = {0.0, 1.0};
+                            blend.info = std::move(info);
+                            blend.plan = std::move(plan);
+                            if (useLocal) {
+                                blend.localPath = std::move(localPath);
+                                blend.localLabel = std::move(localLabel);
+                                blend.localBitrateKbps = localBitrateKbps;
+                                blend.localHijack = localHijack;
+                                blend.localDirect = localDirect;
+                            }
+                            blend.stage = Blend::Stage::Planned;
                             return;
                         }
                         const b_music_base_ncm::SongFeature* left = nullptr;
@@ -1982,7 +2071,17 @@ namespace Player {
             if (!session || suspended || at >= list.size()) {
                 return;
             }
-            if (!automixEnabled) {
+            if (sleepFading || sleepSongs == 1) {
+                if (blend.next || blend.stage == Blend::Stage::Armed) {
+                    dropBlend(true);
+                }
+                ++blend.serial;
+                blend.stage = Blend::Stage::Idle;
+                blend.toId = 0;
+                resetBlendLocal();
+                return;
+            }
+            if (!automixEnabled && !crossfadeEnabled) {
                 if (blend.stage == Blend::Stage::Armed) {
                     dropBlend(true);
                 }
@@ -2008,8 +2107,9 @@ namespace Player {
                     const MusicSearch::Song& song = list[at];
                     double length = song.durationMs > 0 ? (double) song.durationMs : session->duration() * 1000.0;
                     bool currentEligible = official || (heardLocal && song.id > 0);
+                    double lead = BLEND_LEAD_MS;
                     if (status != State::Playing || !currentEligible || trialClip || song.id <= 0 || nextId <= 0 ||
-                        nextId == song.id || length <= 0.0 || length - now > BLEND_LEAD_MS || !session->opened()) {
+                        nextId == song.id || length <= 0.0 || length - now > lead || !session->opened()) {
                         return;
                     }
                     planBlend(*target);
@@ -2021,17 +2121,18 @@ namespace Player {
                         blend.stage = Blend::Stage::Idle;
                     }
                     return;
-                case Blend::Stage::Planned:
+                case Blend::Stage::Planned: {
                     if (nextId != blend.toId) {
                         blend.stage = Blend::Stage::Idle;
                         return;
                     }
-                    if (status != State::Playing || fading || now < blend.plan.prepare_ms ||
-                        now >= blend.plan.to_start_ms - BLEND_MARGIN_MS) {
+                    bool tooLate = automixEnabled && now >= blend.plan.to_start_ms - BLEND_MARGIN_MS;
+                    if (status != State::Playing || fading || now < blend.plan.prepare_ms || tooLate) {
                         return;
                     }
                     armBlend();
                     return;
+                }
                 case Blend::Stage::Armed: {
                     if (nextId != blend.toId || blend.next->failed()) {
                         bool moved = nextId != blend.toId;
@@ -2050,6 +2151,15 @@ namespace Player {
                     }
                     bool live = AudioOutput::blending();
                     if (live && (now >= blend.plan.switch_ms || session->ended())) {
+                        if (sleepSongs == 1) {
+                            startSleepFade();
+                            dropBlend(true);
+                            blend.stage = Blend::Stage::Off;
+                            return;
+                        }
+                        if (sleepSongs > 1) {
+                            --sleepSongs;
+                        }
                         handoverBlend(*target);
                         return;
                     }
@@ -2163,6 +2273,8 @@ namespace Player {
         sourceSettings.load();
         SongRights::setUnblock(sourceSettings.canUnblock());
         automixEnabled = data.value("automix", false);
+        crossfadeEnabled = data.value("crossfade", false);
+        crossfadeSeconds = std::clamp(data.value("crossfadeSeconds", 5), 1, 15);
         prevAction = (PreviousAction) std::clamp(data.value("previousAction", (int) PreviousAction::Restart), 0,
                                                  PREVIOUS_ACTION_COUNT - 1);
         hijackMode = (LocalHijackMode) std::clamp(data.value("localHijackMode", (int) LocalHijackMode::QualityMatch), 0,
@@ -2200,6 +2312,17 @@ namespace Player {
     }
 
     void poll() {
+        if (sleepDeadline && !sleepFading && std::chrono::steady_clock::now() >= *sleepDeadline) {
+            startSleepFade();
+        }
+        if (sleepSongs == 1 && !sleepFading && status == State::Playing && session && session->duration() > 0.0 &&
+            session->duration() - session->position() <= SLEEP_FADE_SECONDS) {
+            startSleepFade();
+        }
+        if (sleepFading && AudioOutput::fadeOutDone()) {
+            pause();
+            clearSleepTimer();
+        }
         SongRights::poll();
         SoundEffects::poll();
         if (checkingCopyright && at < list.size() && !SongRights::pending(list[at])) {
@@ -2277,6 +2400,7 @@ namespace Player {
     }
 
     void stop() {
+        clearSleepTimer();
         endTemporary(false);
         report("ui");
         saveQueue();
@@ -2714,6 +2838,7 @@ namespace Player {
     }
 
     void pause() {
+        cancelSleepFade();
         ++selection;
         if (status == State::Loading) {
             autoplay = false;
@@ -2732,6 +2857,7 @@ namespace Player {
         if (suspended || list.empty()) {
             return;
         }
+        cancelSleepFade();
         bool reload = needsReload();
         if (reload && !canPlayLocallyNow(list[at]) && SongRights::pending(list[at])) {
             SongRights::whenReady(list[at], [serial = ++selection] {
@@ -2764,6 +2890,7 @@ namespace Player {
     }
 
     void next() {
+        cancelSleepFade();
         if (!original) {
             LocalMusic::cancelDrops();
         }
@@ -2773,6 +2900,7 @@ namespace Player {
     }
 
     void previous() {
+        cancelSleepFade();
         ++selection;
         copyrightNotified = false;
         if (original) {
@@ -2788,6 +2916,7 @@ namespace Player {
     }
 
     void seek(double seconds) {
+        cancelSleepFade();
         seekSerial++;
         seekValue = std::max(0.0, seconds);
         if (session) {
@@ -2918,8 +3047,79 @@ namespace Player {
     }
 
     void setAutomix(bool value) {
+        if (automixEnabled == value) {
+            return;
+        }
         automixEnabled = value;
+        invalidateBlend();
         persist();
+    }
+
+    bool crossfade() {
+        return crossfadeEnabled;
+    }
+
+    void setCrossfade(bool value) {
+        if (crossfadeEnabled == value) {
+            return;
+        }
+        crossfadeEnabled = value;
+        invalidateBlend();
+        persist();
+    }
+
+    int crossfadeDuration() {
+        return crossfadeSeconds;
+    }
+
+    void setCrossfadeDuration(int seconds) {
+        seconds = std::clamp(seconds, 1, 15);
+        if (crossfadeSeconds == seconds) {
+            return;
+        }
+        crossfadeSeconds = seconds;
+        if (crossfadeEnabled && !automixEnabled) {
+            invalidateBlend();
+        }
+        persist();
+    }
+
+    void setSleepTimer(int minutes) {
+        minutes = std::clamp(minutes, 0, 180);
+        sleepMinutes = minutes;
+        sleepSongs = 0;
+        sleepDeadline.reset();
+        sleepFading = false;
+        AudioOutput::cancelFadeOut();
+        if (minutes > 0) {
+            sleepDeadline = std::chrono::steady_clock::now() + std::chrono::minutes(minutes);
+        }
+    }
+
+    void setSleepTimerSongs(int songs) {
+        songs = std::clamp(songs, 0, 50);
+        sleepSongs = songs;
+        sleepMinutes = 0;
+        sleepDeadline.reset();
+        sleepFading = false;
+        AudioOutput::cancelFadeOut();
+    }
+
+    int sleepTimer() {
+        return sleepMinutes;
+    }
+
+    int sleepTimerRemaining() {
+        if (!sleepDeadline) {
+            return 0;
+        }
+        auto remaining = std::chrono::duration_cast<std::chrono::seconds>(*sleepDeadline -
+                                                                           std::chrono::steady_clock::now());
+        return std::max(0, (int) std::ceil(remaining.count() / 60.0));
+    }
+
+    int sleepTimerSongsRemaining() {
+        return sleepSongs;
     }
 
     PreviousAction previousAction() {

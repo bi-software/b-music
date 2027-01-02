@@ -337,6 +337,9 @@ namespace AudioOutput {
         std::mutex sourceLock;
         std::shared_ptr<MediaSession> source;
         std::atomic<float> volume{1.0f};
+        std::atomic<bool> fadeOut{false};
+        std::atomic<double> fadeOutSeconds{0.0};
+        std::atomic<float> fadeOutGain{1.0f};
         Equalizer::Processor equalizer;
         Equalizer::Settings eqSettings;
         EffectRack effects;
@@ -739,6 +742,13 @@ namespace AudioOutput {
             float fadeSeconds = fade.load() ? MUSIC_FADE_SECONDS : FADE_SECONDS;
             float fadeStep = 1.0f / (fadeSeconds * rate);
             float level = volume.load();
+            bool shuttingDown = fadeOut.load();
+            double shutdownSeconds = std::max(fadeOutSeconds.load(), 0.001);
+            float shutdownStep = 1.0f / (float) (shutdownSeconds * rate);
+            float shutdownStart = fadeOutGain.load();
+            if (shuttingDown) {
+                fadeOutGain.store(std::max(0.0f, shutdownStart - shutdownStep * (float) frameCount));
+            }
             bool useEffects = effects.active();
             float applied = useEffects ? 1.0f : level;
             bool useBalance = balance.load();
@@ -787,6 +797,13 @@ namespace AudioOutput {
             if (useEffects) {
                 effects.guard(samples, (int) frameCount, (int) rate);
             }
+            if (shuttingDown) {
+                for (ma_uint32 i = 0; i < frameCount; i++) {
+                    float at = std::max(0.0f, shutdownStart - shutdownStep * (float) (i + 1));
+                    samples[i * 2] *= at;
+                    samples[i * 2 + 1] *= at;
+                }
+            }
         }
     }
 
@@ -815,6 +832,7 @@ namespace AudioOutput {
         deviceEntries.clear();
         deviceCacheValid = false;
         pinnedRate = 0;
+        cancelFadeOut();
         AudioPulse::clear();
         std::shared_ptr<MediaSession> next;
         std::shared_ptr<MediaSession> previous;
@@ -964,6 +982,21 @@ namespace AudioOutput {
 
     void setVolume(float value) {
         volume = std::clamp(value, 0.0f, 1.0f);
+    }
+
+    void startFadeOut(double seconds) {
+        fadeOutSeconds = std::max(seconds, 0.001);
+        fadeOutGain = 1.0f;
+        fadeOut = true;
+    }
+
+    void cancelFadeOut() {
+        fadeOut = false;
+        fadeOutGain = 1.0f;
+    }
+
+    bool fadeOutDone() {
+        return fadeOut.load() && fadeOutGain.load() <= 0.0001f;
     }
 
     void setFade(bool enabled) {

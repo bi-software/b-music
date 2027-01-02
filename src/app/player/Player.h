@@ -78,6 +78,15 @@ namespace Player {
     void setFade(bool value);
     bool automix();
     void setAutomix(bool value);
+    bool crossfade();
+    void setCrossfade(bool value);
+    int crossfadeDuration();
+    void setCrossfadeDuration(int seconds);
+    void setSleepTimer(int minutes);
+    void setSleepTimerSongs(int songs);
+    int sleepTimer();
+    int sleepTimerRemaining();
+    int sleepTimerSongsRemaining();
     PreviousAction previousAction();
     void setPreviousAction(PreviousAction value);
     double speed();

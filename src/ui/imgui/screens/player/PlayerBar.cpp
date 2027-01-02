@@ -601,9 +601,20 @@ namespace PlayerBar {
                 Page::spinner(cx, cy, 7.0f, rest);
                 return;
             }
+            float hitX = cx - MusicRows::GLYPH_HIT * 0.5f;
+            float hitY = cy - MusicRows::GLYPH_HIT * 0.5f;
             if (MusicRows::morphButton(scope + "#play", playing, cx, cy, PLAY_SIZE, rest, hover, blocked,
                                        Player::toggleLocked())) {
                 Player::toggle();
+            }
+            int remaining = Player::sleepTimerRemaining();
+            int songsRemaining = Player::sleepTimerSongsRemaining();
+            if (!blocked && (remaining > 0 || songsRemaining > 0) &&
+                NewUi::hit(hitX, hitY, MusicRows::GLYPH_HIT, MusicRows::GLYPH_HIT)) {
+                std::string timer = remaining > 0 ? "定时关闭剩余 " + std::to_string(remaining) + " 分钟"
+                                                  : "播放剩余 " + std::to_string(songsRemaining) + " 首后关闭";
+                Page::tooltip((playing ? std::string("暂停") : std::string("播放")) + " · " + timer,
+                              hitX, hitY, MusicRows::GLYPH_HIT, MusicRows::GLYPH_HIT);
             }
         }
 
