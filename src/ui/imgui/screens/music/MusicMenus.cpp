@@ -254,169 +254,159 @@ namespace MusicMenus {
         }
     }
 
-    namespace {
-        void openSongMenu(const MusicSearch::Song& song, std::int64_t playlist, std::uint64_t downloadTask, float x,
-                          float y) {
-            MusicSearch::Song target = song;
-            if (playlist > 0 && target.sourceId <= 0 && target.sourceType.empty()) {
-                target.sourceId = playlist;
-                target.sourceType = "list";
-            }
-            NewUi::openMenu(
-                    "menu#song",
-                    [target, playlist, downloadTask] {
-                        MenuItems items;
-                        auto available = [target] { return !Player::copyrightLocked(target); };
-                        items.push_back(ActionMenuItem::make("播放", Icon::PLAY, [target] {
-                                            Player::playNow(target);
-                                        })->enabledIf(available));
-                        items.push_back(ActionMenuItem::make("下一首播放", Icon::LIST_MUSIC, [target] {
-                                            Player::playNext({target});
-                                        })->enabledIf([available] { return !Player::temporary() && available(); }));
-                        if (target.id > 0) {
-                            items.push_back(ActionMenuItem::make("歌曲详情", Icon::INFO,
-                                                                 [target] { MainWindow::showSong(target, true); }));
-                            std::string count = Comments::countLabel(Comments::Kind::Song, target.id);
-                            items.push_back(ActionMenuItem::make(
-                                    count.empty() ? std::string("查看评论") : "查看评论(" + count + ")", Icon::COMMENTS,
-                                    [target] { MainWindow::showSong(target); }));
+    void song(const MusicSearch::Song& song, std::int64_t playlist, float x, float y, std::uint64_t downloadTask) {
+        MusicSearch::Song target = song;
+        if (playlist > 0 && target.sourceId <= 0 && target.sourceType.empty()) {
+            target.sourceId = playlist;
+            target.sourceType = "list";
+        }
+        NewUi::openMenu(
+                "menu#song",
+                [target, playlist, downloadTask] {
+                    MenuItems items;
+                    auto available = [target] { return !Player::copyrightLocked(target); };
+                    items.push_back(ActionMenuItem::make("播放", Icon::PLAY, [target] {
+                                        Player::playNow(target);
+                                    })->enabledIf(available));
+                    items.push_back(ActionMenuItem::make("下一首播放", Icon::LIST_MUSIC, [target] {
+                                        Player::playNext({target});
+                                    })->enabledIf([available] { return !Player::temporary() && available(); }));
+                    if (target.id > 0) {
+                        items.push_back(ActionMenuItem::make("歌曲详情", Icon::INFO,
+                                                             [target] { MainWindow::showSong(target, true); }));
+                        std::string count = Comments::countLabel(Comments::Kind::Song, target.id);
+                        items.push_back(ActionMenuItem::make(
+                                count.empty() ? std::string("查看评论") : "查看评论(" + count + ")", Icon::COMMENTS,
+                                [target] { MainWindow::showSong(target); }));
+                    }
+                    items.push_back(separator());
+                    MenuItems copy;
+                    for (const auto& [label, text] : {std::pair{"歌曲名", target.name},
+                                                     std::pair{"歌手", target.artists},
+                                                     std::pair{"专辑名", target.album}}) {
+                        if (!text.empty()) {
+                            copy.push_back(ActionMenuItem::make(label, Icon::COPY, [text] {
+                                UiInput::setClipboard(text);
+                                Notices::add(Notices::Kind::Done, "已复制", 1500);
+                            }));
                         }
+                    }
+                    if (!copy.empty()) {
+                        items.push_back(ActionMenuItem::make("复制音乐信息", Icon::COPY)->nest(copy));
+                    }
+                    if (target.id > 0) {
+                        if (Account::signedIn() && !Library::created().empty()) {
+                            auto ids = std::make_shared<std::vector<std::int64_t>>(1, target.id);
+                            items.push_back(ActionMenuItem::make("收藏", Icon::FOLDER_PLUS)->nest(collectItems(ids)));
+                        }
+                        items.push_back(ActionMenuItem::make("分享", Icon::SHARE)->nest(songShareItems(target)));
+                    }
+                    if (playlist == LOCAL && !target.file.empty()) {
+                        std::optional<LocalIndex::IndexedFile> indexed = LocalIndex::findByPath(target.file);
                         items.push_back(separator());
-                        MenuItems copy;
-                        for (const auto& [label, text] : {std::pair{"歌曲名", target.name},
-                                                         std::pair{"歌手", target.artists},
-                                                         std::pair{"专辑名", target.album}}) {
-                            if (!text.empty()) {
-                                copy.push_back(ActionMenuItem::make(label, Icon::COPY, [text] {
-                                    UiInput::setClipboard(text);
-                                    Notices::add(Notices::Kind::Done, "已复制", 1500);
-                                }));
-                            }
-                        }
-                        if (!copy.empty()) {
-                            items.push_back(ActionMenuItem::make("复制音乐信息", Icon::COPY)->nest(copy));
-                        }
-                        if (target.id > 0) {
-                            if (Account::signedIn() && !Library::created().empty()) {
-                                auto ids = std::make_shared<std::vector<std::int64_t>>(1, target.id);
-                                items.push_back(ActionMenuItem::make("收藏", Icon::FOLDER_PLUS)->nest(collectItems(ids)));
-                            }
-                            items.push_back(ActionMenuItem::make("分享", Icon::SHARE)->nest(songShareItems(target)));
-                        }
-                        if (playlist == LOCAL && !target.file.empty()) {
-                            std::optional<LocalIndex::IndexedFile> indexed = LocalIndex::findByPath(target.file);
-                            items.push_back(separator());
-                            if (indexed && indexed->file.id > 0) {
-                                std::int64_t fileId = indexed->file.id;
-                                items.push_back(ActionMenuItem::make(indexed->bound() ? "重新绑定歌曲" : "绑定歌曲",
-                                                                     Icon::LINK, [entry = *indexed, target] {
-                                                                         LocalBindDialog::openBind(entry, target);
-                                                                     }));
-                                if (indexed->bound()) {
-                                    items.push_back(ActionMenuItem::make("解除绑定", Icon::CLOSE, [fileId] {
-                                        if (LocalIndex::unbind(fileId)) {
-                                            Notices::add(Notices::Kind::Done, "已解除绑定", 2000);
-                                        } else {
-                                            Notices::add(Notices::Kind::Failed, "解除绑定失败", 2500);
-                                        }
-                                    }));
-                                    std::vector<LocalIndex::IndexedFile> siblings =
-                                            LocalIndex::findBySongId(indexed->songId());
-                                    int availableCount = 0;
-                                    for (const LocalIndex::IndexedFile& sib : siblings) {
-                                        if (sib.file.available) {
-                                            availableCount++;
-                                        }
+                        if (indexed && indexed->file.id > 0) {
+                            std::int64_t fileId = indexed->file.id;
+                            items.push_back(ActionMenuItem::make(indexed->bound() ? "重新绑定歌曲" : "绑定歌曲", Icon::LINK,
+                                                                 [entry = *indexed, target] {
+                                                                     LocalBindDialog::openBind(entry, target);
+                                                                 }));
+                            if (indexed->bound()) {
+                                items.push_back(ActionMenuItem::make("解除绑定", Icon::CLOSE, [fileId] {
+                                    if (LocalIndex::unbind(fileId)) {
+                                        Notices::add(Notices::Kind::Done, "已解除绑定", 2000);
+                                    } else {
+                                        Notices::add(Notices::Kind::Failed, "解除绑定失败", 2500);
                                     }
-                                    if (availableCount > 1) {
-                                        if (indexed->preferred()) {
-                                            items.push_back(ActionMenuItem::make("已是首选文件", Icon::CHECK, [] {})
-                                                                    ->enabledIf([] { return false; }));
-                                        } else {
-                                            items.push_back(ActionMenuItem::make("设为这首歌的首选文件", Icon::STAR, [fileId] {
-                                                if (LocalIndex::setPreferred(fileId)) {
-                                                    Notices::add(Notices::Kind::Done, "已设为首选文件", 2000);
-                                                } else {
-                                                    Notices::add(Notices::Kind::Failed, "没能设为首选文件", 2500);
-                                                }
-                                            }));
-                                        }
+                                }));
+                                std::vector<LocalIndex::IndexedFile> siblings =
+                                        LocalIndex::findBySongId(indexed->songId());
+                                int availableCount = 0;
+                                for (const LocalIndex::IndexedFile& sib : siblings) {
+                                    if (sib.file.available) {
+                                        availableCount++;
+                                    }
+                                }
+                                if (availableCount > 1) {
+                                    if (indexed->preferred()) {
+                                        items.push_back(ActionMenuItem::make("已是首选文件", Icon::CHECK, [] {})
+                                                                ->enabledIf([] { return false; }));
+                                    } else {
+                                        items.push_back(ActionMenuItem::make("设为这首歌的首选文件", Icon::STAR, [fileId] {
+                                            if (LocalIndex::setPreferred(fileId)) {
+                                                Notices::add(Notices::Kind::Done, "已设为首选文件", 2000);
+                                            } else {
+                                                Notices::add(Notices::Kind::Failed, "没能设为首选文件", 2500);
+                                            }
+                                        }));
                                     }
                                 }
                             }
-                            std::string filePath = target.file;
-                            items.push_back(ActionMenuItem::make("定位文件", Icon::FOLDER_OPEN, [filePath] {
-                                Platform::reveal(Text::toPath(filePath));
-                            }));
-                            items.push_back(ActionMenuItem::make("文件信息", Icon::INFO, [indexed, target] {
-                                LocalBindDialog::openTechInfo(indexed, target);
-                            }));
-                        } else {
-                            std::string path = localPath(target);
-                            if (!path.empty()) {
-                                items.push_back(ActionMenuItem::make("打开文件所在目录", Icon::FOLDER_OPEN, [path] {
-                                    Platform::reveal(Text::toPath(path));
-                                }));
-                            } else if (target.id > 0 && playlist != SongSelection::DOWNLOADS) {
-                                items.push_back(ActionMenuItem::make("下载", Icon::DOWNLOAD, [target] {
-                                                    Downloads::add(target);
-                                                })->enabledIf(available));
-                            }
                         }
-                        if (playlist == CLOUD) {
-                            const Shelf::Cloud& cloud = Shelf::cloud();
-                            auto stored = std::find_if(
-                                    cloud.items.begin(), cloud.items.end(),
-                                    [&target](const Shelf::Stored& item) { return item.song.id == target.id; });
-                            if (stored != cloud.items.end()) {
-                                Shelf::Stored entry = *stored;
-                                items.push_back(separator());
-                                items.push_back(ActionMenuItem::make("匹配纠错", Icon::LINK,
-                                                                     [entry] { CloudMatchDialog::open(entry); }));
-                                std::int64_t cloudId = entry.cloudId;
-                                items.push_back(ActionMenuItem::make("从网盘删除", Icon::TRASH,
-                                                                     [cloudId] { Shelf::remove(cloudId); })
-                                                        ->dangerous()
-                                                        ->confirmFirst());
-                            }
-                        } else if (playlist == SongSelection::DOWNLOADS && downloadTask > 0) {
-                            items.push_back(separator());
-                            items.push_back(ActionMenuItem::make("移除记录", Icon::CLOSE, [downloadTask] {
-                                Downloads::remove(downloadTask, false);
+                        std::string filePath = target.file;
+                        items.push_back(ActionMenuItem::make("定位文件", Icon::FOLDER_OPEN, [filePath] {
+                            Platform::reveal(Text::toPath(filePath));
+                        }));
+                        items.push_back(ActionMenuItem::make("文件信息", Icon::INFO, [indexed, target] {
+                            LocalBindDialog::openTechInfo(indexed, target);
+                        }));
+                    } else {
+                        std::string path = localPath(target);
+                        if (!path.empty()) {
+                            items.push_back(ActionMenuItem::make("打开文件所在目录", Icon::FOLDER_OPEN, [path] {
+                                Platform::reveal(Text::toPath(path));
                             }));
-                            items.push_back(ActionMenuItem::make("删除文件", Icon::TRASH,
-                                                                 [downloadTask] {
-                                                                     Downloads::remove(downloadTask, true);
-                                                                 })
+                        } else if (target.id > 0 && playlist != SongSelection::DOWNLOADS) {
+                            items.push_back(ActionMenuItem::make("下载", Icon::DOWNLOAD, [target] {
+                                                Downloads::add(target);
+                                            })->enabledIf(available));
+                        }
+                    }
+                    if (playlist == CLOUD) {
+                        const Shelf::Cloud& cloud = Shelf::cloud();
+                        auto stored = std::find_if(
+                                cloud.items.begin(), cloud.items.end(),
+                                [&target](const Shelf::Stored& item) { return item.song.id == target.id; });
+                        if (stored != cloud.items.end()) {
+                            Shelf::Stored entry = *stored;
+                            items.push_back(separator());
+                            items.push_back(ActionMenuItem::make("匹配纠错", Icon::LINK,
+                                                                 [entry] { CloudMatchDialog::open(entry); }));
+                            std::int64_t cloudId = entry.cloudId;
+                            items.push_back(ActionMenuItem::make("从网盘删除", Icon::TRASH,
+                                                                 [cloudId] { Shelf::remove(cloudId); })
                                                     ->dangerous()
                                                     ->confirmFirst());
                         }
-                        if (playlist > 0 && target.id > 0 && Library::owns(playlist)) {
-                            items.push_back(separator());
-                            items.push_back(ActionMenuItem::make("从歌单中删除", Icon::TRASH,
-                                                                 [target, playlist] {
-                                                                     if (playlist == Library::liked()) {
-                                                                         Library::like(target.id, false);
-                                                                     } else {
-                                                                         Playlists::removeTracks(playlist, {target.id});
-                                                                     }
-                                                                 })
-                                                    ->dangerous()
-                                                    ->confirmFirst());
-                        }
-                        tidy(items);
-                        return items;
-                    },
-                    x, y, WIDTH);
-        }
-    }
-
-    void song(const MusicSearch::Song& song, std::int64_t playlist, float x, float y) {
-        openSongMenu(song, playlist, 0, x, y);
+                    } else if (playlist == SongSelection::DOWNLOADS && downloadTask > 0) {
+                        items.push_back(separator());
+                        items.push_back(ActionMenuItem::make("移除记录", Icon::CLOSE,
+                                                             [downloadTask] { Downloads::remove(downloadTask, false); }));
+                        items.push_back(ActionMenuItem::make("删除文件", Icon::TRASH,
+                                                             [downloadTask] { Downloads::remove(downloadTask, true); })
+                                                ->dangerous()
+                                                ->confirmFirst());
+                    }
+                    if (playlist > 0 && target.id > 0 && Library::owns(playlist)) {
+                        items.push_back(separator());
+                        items.push_back(ActionMenuItem::make("从歌单中删除", Icon::TRASH,
+                                                             [target, playlist] {
+                                                                 if (playlist == Library::liked()) {
+                                                                     Library::like(target.id, false);
+                                                                 } else {
+                                                                     Playlists::removeTracks(playlist, {target.id});
+                                                                 }
+                                                             })
+                                                ->dangerous()
+                                                ->confirmFirst());
+                    }
+                    tidy(items);
+                    return items;
+                },
+                x, y, WIDTH);
     }
 
     void downloadSong(const MusicSearch::Song& song, std::uint64_t task, float x, float y) {
-        openSongMenu(song, SongSelection::DOWNLOADS, task, x, y);
+        MusicMenus::song(song, SongSelection::DOWNLOADS, x, y, task);
     }
 
     void downloadRemove(std::uint64_t task, float x, float y) {

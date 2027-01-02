@@ -89,6 +89,7 @@ namespace Downloads {
         }
 
         constexpr const char* RECORD_STORE = "Downloads";
+        constexpr const char* IGNORED_STORE = "DownloadsIgnored";
 
         Task* find(std::uint64_t id) {
             auto found = std::find_if(list.begin(), list.end(), [id](const Task& task) { return task.id == id; });
@@ -115,18 +116,17 @@ namespace Downloads {
                                  {"quality", task.quality},
                                  {"finished", task.finished}});
             }
-            if (ignored.empty()) {
-                Store::save(RECORD_STORE, items.dump(), true);
-                return;
-            }
+            Store::save(RECORD_STORE, items.dump(), true);
+        }
+
+        void saveIgnored() {
             nlohmann::json skipped = nlohmann::json::array();
             for (const std::string& key : ignored) {
                 if (!key.empty()) {
                     skipped.push_back(key);
                 }
             }
-            nlohmann::json root = {{"items", std::move(items)}, {"ignored", std::move(skipped)}};
-            Store::save(RECORD_STORE, root.dump(), true);
+            Store::save(IGNORED_STORE, skipped.dump(), true);
         }
 
         std::string folded(const std::string& text) {
@@ -290,20 +290,45 @@ namespace Downloads {
             if (added) {
                 std::stable_sort(list.begin(), list.end(),
                                  [](const Task& a, const Task& b) { return a.finished < b.finished; });
+                save();
             }
-            save();
+            if (pruned) {
+                saveIgnored();
+            }
+        }
+
+        void readIgnored() {
+            std::optional<std::string> text = Store::load(IGNORED_STORE);
+            if (!text) {
+                return;
+            }
+            nlohmann::json items = nlohmann::json::parse(*text, nullptr, false);
+            if (!items.is_array()) {
+                return;
+            }
+            for (const nlohmann::json& entry : items) {
+                if (entry.is_string()) {
+                    std::string key = entry.get<std::string>();
+                    if (!key.empty()) {
+                        ignored.insert(std::move(key));
+                    }
+                }
+            }
         }
 
         void readRecord() {
+            readIgnored();
             std::optional<std::string> text = Store::load(RECORD_STORE);
             if (!text) {
                 return;
             }
             nlohmann::json doc = nlohmann::json::parse(*text, nullptr, false);
             const nlohmann::json* items = nullptr;
+            bool migratedObject = false;
             if (doc.is_array()) {
                 items = &doc;
             } else if (doc.is_object()) {
+                migratedObject = true;
                 if (doc.contains("items") && doc["items"].is_array()) {
                     items = &doc["items"];
                 }
@@ -339,6 +364,10 @@ namespace Downloads {
                     !ignored.contains(pathKey(task.path)) && std::filesystem::exists(fromUtf8(task.path), error)) {
                     list.push_back(std::move(task));
                 }
+            }
+            if (migratedObject) {
+                save();
+                saveIgnored();
             }
         }
 
@@ -691,11 +720,23 @@ namespace Downloads {
             return true;
         }
 
+        bool isStrictSubdir(const std::string& dirKey, const std::string& rootKey) {
+            if (rootKey.empty() || dirKey.size() <= rootKey.size() || !dirKey.starts_with(rootKey)) {
+                return false;
+            }
+            char last = rootKey.back();
+            if (last == '/' || last == '\\') {
+                return true;
+            }
+            char next = dirKey[rootKey.size()];
+            return next == '/' || next == '\\';
+        }
+
         void pruneEmptyParents(std::filesystem::path dir) {
             std::string rootKey = pathKey(toUtf8(folder()));
             for (int depth = 0; depth < ADOPT_DEPTH && !dir.empty(); ++depth) {
                 std::string currentKey = pathKey(toUtf8(dir));
-                if (currentKey.empty() || currentKey == rootKey) {
+                if (!isStrictSubdir(currentKey, rootKey)) {
                     break;
                 }
                 std::error_code ec;
@@ -710,46 +751,30 @@ namespace Downloads {
             }
         }
 
-        size_t deleteSourceFiles(const std::vector<std::string>& paths) {
-            if (paths.empty()) {
-                return 0;
+        bool tryDeleteFile(const std::string& raw) {
+            if (raw.empty()) {
+                return true;
             }
-            LocalIndex::markPathsMissing(paths);
-            Player::releaseLocalFiles(paths);
-            size_t failed = 0;
-            bool addedIgnored = false;
-            for (const std::string& raw : paths) {
-                if (raw.empty()) {
-                    continue;
-                }
-                std::filesystem::path fp = fromUtf8(raw);
-                std::error_code ec;
-                if (!std::filesystem::exists(fp, ec)) {
-                    continue;
-                }
+            std::filesystem::path fp = fromUtf8(raw);
+            std::error_code ec;
+            if (!std::filesystem::exists(fp, ec)) {
+                return true;
+            }
+            ec.clear();
+            std::filesystem::remove(fp, ec);
+            if (ec) {
+                std::error_code permEc;
+                std::filesystem::permissions(fp, std::filesystem::perms::owner_write,
+                                             std::filesystem::perm_options::add, permEc);
                 ec.clear();
                 std::filesystem::remove(fp, ec);
-                if (ec) {
-                    std::error_code permEc;
-                    std::filesystem::permissions(fp, std::filesystem::perms::owner_write,
-                                                 std::filesystem::perm_options::add, permEc);
-                    ec.clear();
-                    std::filesystem::remove(fp, ec);
-                }
-                std::error_code checkEc;
-                if (ec && std::filesystem::exists(fp, checkEc)) {
-                    ++failed;
-                    if (ignored.insert(pathKey(raw)).second) {
-                        addedIgnored = true;
-                    }
-                } else {
-                    pruneEmptyParents(fp.parent_path());
-                }
             }
-            if (addedIgnored) {
-                save();
+            std::error_code checkEc;
+            if (ec && std::filesystem::exists(fp, checkEc)) {
+                return false;
             }
-            return failed;
+            pruneEmptyParents(fp.parent_path());
+            return true;
         }
     }
 
@@ -854,35 +879,86 @@ namespace Downloads {
 
     void removeRecords(const std::vector<std::uint64_t>& ids, bool deleteFiles) {
         std::unordered_set<std::uint64_t> selected(ids.begin(), ids.end());
-        std::vector<std::string> filesToDelete;
-        auto removed = std::erase_if(list, [&](const Task& task) {
-            if (task.state != State::Done || !selected.contains(task.id)) {
-                return false;
-            }
-            if (!task.path.empty()) {
-                if (deleteFiles) {
-                    ignored.erase(pathKey(task.path));
-                    filesToDelete.push_back(task.path);
-                } else {
-                    ignored.insert(pathKey(task.path));
-                }
-            }
-            return true;
-        });
-        if (!removed) {
-            return;
-        }
-        ++tasksRevision;
-        save();
         if (!deleteFiles) {
+            bool ignoredChanged = false;
+            auto removed = std::erase_if(list, [&](const Task& task) {
+                if (task.state != State::Done || !selected.contains(task.id)) {
+                    return false;
+                }
+                if (!task.path.empty() && ignored.insert(pathKey(task.path)).second) {
+                    ignoredChanged = true;
+                }
+                return true;
+            });
+            if (!removed) {
+                return;
+            }
+            ++tasksRevision;
+            save();
+            if (ignoredChanged) {
+                saveIgnored();
+            }
             std::string msg =
                     removed == 1 ? std::string("已移除记录") : "已移除 " + std::to_string(removed) + " 条记录";
             Notices::add(Notices::Kind::Done, msg, 2000);
             return;
         }
-        size_t failed = deleteSourceFiles(filesToDelete);
+
+        std::vector<Task> extracted;
+        std::vector<std::string> candidatePaths;
+        for (auto it = list.begin(); it != list.end();) {
+            if (it->state == State::Done && selected.contains(it->id)) {
+                if (!it->path.empty()) {
+                    candidatePaths.push_back(it->path);
+                }
+                extracted.push_back(std::move(*it));
+                it = list.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        if (extracted.empty()) {
+            return;
+        }
+        ++tasksRevision;
+        if (!candidatePaths.empty()) {
+            LocalIndex::markPathsMissing(candidatePaths);
+            Player::releaseLocalFiles(candidatePaths);
+        }
+        size_t removed = 0;
+        size_t failed = 0;
+        bool ignoredChanged = false;
+        for (Task& task : extracted) {
+            if (tryDeleteFile(task.path)) {
+                if (!task.path.empty() && ignored.erase(pathKey(task.path)) > 0) {
+                    ignoredChanged = true;
+                }
+                ++removed;
+            } else {
+                ++failed;
+                list.push_back(std::move(task));
+            }
+        }
         if (failed > 0) {
-            Notices::add(Notices::Kind::Failed, "有 " + std::to_string(failed) + " 个文件删除失败", 3000);
+            std::stable_sort(list.begin(), list.end(),
+                             [](const Task& a, const Task& b) { return a.finished < b.finished; });
+            ++tasksRevision;
+        }
+        if (removed > 0) {
+            save();
+            if (ignoredChanged) {
+                saveIgnored();
+            }
+        }
+        if (failed > 0 && removed == 0) {
+            std::string msg = failed == 1 ? std::string("文件被占用或无权限，删除失败")
+                                          : "有 " + std::to_string(failed) + " 个文件删除失败";
+            Notices::add(Notices::Kind::Failed, msg, 3000);
+        } else if (failed > 0) {
+            Notices::add(Notices::Kind::Failed,
+                         "已删除 " + std::to_string(removed) + " 个文件，另有 " + std::to_string(failed) +
+                                 " 个删除失败",
+                         3000);
         } else if (removed == 1) {
             Notices::add(Notices::Kind::Done, "已删除文件", 2000);
         } else {
@@ -1036,8 +1112,8 @@ namespace Downloads {
                     if (phase == PHASE_DONE) {
                         task->state = State::Done;
                         task->path = progress->path;
-                        if (!task->path.empty()) {
-                            ignored.erase(pathKey(task->path));
+                        if (!task->path.empty() && ignored.erase(pathKey(task->path)) > 0) {
+                            saveIgnored();
                         }
                         task->done = task->total = std::max(task->total, done);
                         task->finished = now();

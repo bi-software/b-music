@@ -965,8 +965,10 @@ namespace LocalMusic {
             lastIndexRevision = LocalIndex::revision();
             bool updated = false;
             size_t count = std::min(shownSongs.size(), shownPathKeys.size());
+            if (shownSizes.size() < count) {
+                shownSizes.resize(count, 0);
+            }
             size_t write = 0;
-            bool keepSizes = shownSizes.size() >= count;
             for (size_t i = 0; i < count; i++) {
                 MusicSearch::Song& song = shownSongs[i];
                 LocalIndex::EntryPtr entry =
@@ -1002,18 +1004,14 @@ namespace LocalMusic {
                 if (write != i) {
                     shownSongs[write] = std::move(shownSongs[i]);
                     shownPathKeys[write] = std::move(shownPathKeys[i]);
-                    if (keepSizes) {
-                        shownSizes[write] = shownSizes[i];
-                    }
+                    shownSizes[write] = shownSizes[i];
                 }
                 write++;
             }
             if (write < count) {
                 shownSongs.resize(write);
                 shownPathKeys.resize(write);
-                if (keepSizes) {
-                    shownSizes.resize(write);
-                }
+                shownSizes.resize(write);
             }
             return updated;
         }
