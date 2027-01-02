@@ -85,6 +85,7 @@ namespace Player {
     void setSleepTimer(int minutes);
     void setSleepTimerSongs(int songs);
     int sleepTimer();
+    int sleepTimerSongs();
     int sleepTimerRemaining();
     int sleepTimerSongsRemaining();
     PreviousAction previousAction();

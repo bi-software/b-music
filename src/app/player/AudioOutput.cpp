@@ -337,9 +337,10 @@ namespace AudioOutput {
         std::mutex sourceLock;
         std::shared_ptr<MediaSession> source;
         std::atomic<float> volume{1.0f};
-        std::atomic<bool> fadeOut{false};
-        std::atomic<double> fadeOutSeconds{0.0};
-        std::atomic<float> fadeOutGain{1.0f};
+        bool fadeOut = false;
+        double fadeOutSeconds = 0.0;
+        float fadeOutGain = 1.0f;
+        std::atomic<bool> fadeOutCompleted{false};
         Equalizer::Processor equalizer;
         Equalizer::Settings eqSettings;
         EffectRack effects;
@@ -742,12 +743,16 @@ namespace AudioOutput {
             float fadeSeconds = fade.load() ? MUSIC_FADE_SECONDS : FADE_SECONDS;
             float fadeStep = 1.0f / (fadeSeconds * rate);
             float level = volume.load();
-            bool shuttingDown = fadeOut.load();
-            double shutdownSeconds = std::max(fadeOutSeconds.load(), 0.001);
-            float shutdownStep = 1.0f / (float) (shutdownSeconds * rate);
-            float shutdownStart = fadeOutGain.load();
+            bool shuttingDown = fadeOut;
+            float shutdownStart = fadeOutGain;
+            float shutdownStep = 0.0f;
             if (shuttingDown) {
-                fadeOutGain.store(std::max(0.0f, shutdownStart - shutdownStep * (float) frameCount));
+                double shutdownSeconds = std::max(fadeOutSeconds, 0.001);
+                shutdownStep = 1.0f / (float) (shutdownSeconds * rate);
+                fadeOutGain = std::max(0.0f, shutdownStart - shutdownStep * (float) frameCount);
+                if (fadeOutGain <= 0.0001f) {
+                    fadeOutCompleted.store(true, std::memory_order_release);
+                }
             }
             bool useEffects = effects.active();
             float applied = useEffects ? 1.0f : level;
@@ -832,11 +837,13 @@ namespace AudioOutput {
         deviceEntries.clear();
         deviceCacheValid = false;
         pinnedRate = 0;
-        cancelFadeOut();
         AudioPulse::clear();
         std::shared_ptr<MediaSession> next;
         std::shared_ptr<MediaSession> previous;
         std::lock_guard<std::mutex> guard(sourceLock);
+        fadeOut = false;
+        fadeOutGain = 1.0f;
+        fadeOutCompleted.store(false, std::memory_order_release);
         clearBlend(next, previous);
         source.reset();
         tailFrames = 0;
@@ -985,18 +992,29 @@ namespace AudioOutput {
     }
 
     void startFadeOut(double seconds) {
+        std::lock_guard<std::mutex> guard(sourceLock);
         fadeOutSeconds = std::max(seconds, 0.001);
         fadeOutGain = 1.0f;
         fadeOut = true;
+        fadeOutCompleted.store(false, std::memory_order_release);
     }
 
     void cancelFadeOut() {
+        std::lock_guard<std::mutex> guard(sourceLock);
+        if (fadeOut) {
+            gain *= fadeOutGain;
+            if (fadeOutGain <= 0.0001f) {
+                tailFrames = 0;
+                tailAt = 0;
+            }
+        }
         fadeOut = false;
         fadeOutGain = 1.0f;
+        fadeOutCompleted.store(false, std::memory_order_release);
     }
 
     bool fadeOutDone() {
-        return fadeOut.load() && fadeOutGain.load() <= 0.0001f;
+        return fadeOutCompleted.load(std::memory_order_acquire);
     }
 
     void setFade(bool enabled) {

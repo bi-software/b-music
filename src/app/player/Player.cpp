@@ -181,6 +181,7 @@ namespace Player {
         constexpr double BLEND_LEAD_MS = 75000.0;
         constexpr double BLEND_MARGIN_MS = 400.0;
         constexpr double BLEND_CUT_MS = 30.0;
+        constexpr double CROSSFADE_PRELOAD_MS = 12000.0;
         constexpr double SLEEP_FADE_SECONDS = 5.0;
         Blend blend;
         std::shared_ptr<MediaSession> fading;
@@ -188,6 +189,7 @@ namespace Player {
         bool crossfadeEnabled = false;
         int crossfadeSeconds = 5;
         int sleepMinutes = 0;
+        int sleepSongsConfigured = 0;
         int sleepSongs = 0;
         std::optional<std::chrono::steady_clock::time_point> sleepDeadline;
         bool sleepFading = false;
@@ -537,6 +539,7 @@ namespace Player {
         void cancelSleepFade() {
             if (sleepFading) {
                 sleepMinutes = 0;
+                sleepSongsConfigured = 0;
                 sleepSongs = 0;
                 sleepDeadline.reset();
             }
@@ -555,6 +558,7 @@ namespace Player {
 
         void clearSleepTimer() {
             sleepMinutes = 0;
+            sleepSongsConfigured = 0;
             sleepSongs = 0;
             sleepDeadline.reset();
             cancelSleepFade();
@@ -1741,7 +1745,9 @@ namespace Player {
 
         void finished() {
             if (sleepSongs == 1) {
-                startSleepFade();
+                report("playend");
+                pause();
+                clearSleepTimer();
                 return;
             }
             if (sleepSongs > 1) {
@@ -1926,18 +1932,31 @@ namespace Player {
                             return;
                         }
                         if (simpleCrossfade) {
-                            double overlap = std::min(fromLength, (double) transitionSeconds * 1000.0);
+                            double maxOverlap = std::min(fromLength * 0.5, toLength * 0.5);
+                            double overlap = std::min(maxOverlap, (double) transitionSeconds * 1000.0);
+                            if (overlap <= 0.0) {
+                                return;
+                            }
                             b_music_base_ncm::audio::MixPlan plan;
                             plan.strategy = b_music_base_ncm::audio::MixStrategy::Crossfade;
                             plan.to_start_ms = std::max(0.0, fromLength - overlap);
-                            plan.prepare_ms = plan.to_start_ms;
+                            plan.prepare_ms = std::max(0.0, plan.to_start_ms - CROSSFADE_PRELOAD_MS);
                             plan.switch_ms = fromLength;
                             plan.to.mix_start_ms = 0.0;
                             plan.to.mix_end_ms = overlap;
-                            plan.from.volume_times_ms = {plan.to_start_ms, fromLength};
-                            plan.from.volume_values = {1.0, 0.0};
-                            plan.to.volume_times_ms = {0.0, overlap};
-                            plan.to.volume_values = {0.0, 1.0};
+                            constexpr int STEPS = 8;
+                            constexpr double HALF_PI = 1.5707963267948966;
+                            plan.from.volume_times_ms.reserve(STEPS + 1);
+                            plan.from.volume_values.reserve(STEPS + 1);
+                            plan.to.volume_times_ms.reserve(STEPS + 1);
+                            plan.to.volume_values.reserve(STEPS + 1);
+                            for (int step = 0; step <= STEPS; ++step) {
+                                double ratio = (double) step / (double) STEPS;
+                                plan.from.volume_times_ms.push_back(plan.to_start_ms + overlap * ratio);
+                                plan.from.volume_values.push_back(std::cos(ratio * HALF_PI));
+                                plan.to.volume_times_ms.push_back(overlap * ratio);
+                                plan.to.volume_values.push_back(std::sin(ratio * HALF_PI));
+                            }
                             blend.info = std::move(info);
                             blend.plan = std::move(plan);
                             if (useLocal) {
@@ -1946,6 +1965,8 @@ namespace Player {
                                 blend.localBitrateKbps = localBitrateKbps;
                                 blend.localHijack = localHijack;
                                 blend.localDirect = localDirect;
+                            } else {
+                                resetBlendLocal();
                             }
                             blend.stage = Blend::Stage::Planned;
                             return;
@@ -2107,9 +2128,8 @@ namespace Player {
                     const MusicSearch::Song& song = list[at];
                     double length = song.durationMs > 0 ? (double) song.durationMs : session->duration() * 1000.0;
                     bool currentEligible = official || (heardLocal && song.id > 0);
-                    double lead = BLEND_LEAD_MS;
                     if (status != State::Playing || !currentEligible || trialClip || song.id <= 0 || nextId <= 0 ||
-                        nextId == song.id || length <= 0.0 || length - now > lead || !session->opened()) {
+                        nextId == song.id || length <= 0.0 || length - now > BLEND_LEAD_MS || !session->opened()) {
                         return;
                     }
                     planBlend(*target);
@@ -2121,18 +2141,17 @@ namespace Player {
                         blend.stage = Blend::Stage::Idle;
                     }
                     return;
-                case Blend::Stage::Planned: {
+                case Blend::Stage::Planned:
                     if (nextId != blend.toId) {
                         blend.stage = Blend::Stage::Idle;
                         return;
                     }
-                    bool tooLate = automixEnabled && now >= blend.plan.to_start_ms - BLEND_MARGIN_MS;
-                    if (status != State::Playing || fading || now < blend.plan.prepare_ms || tooLate) {
+                    if (status != State::Playing || fading || now < blend.plan.prepare_ms ||
+                        now >= blend.plan.to_start_ms - BLEND_MARGIN_MS) {
                         return;
                     }
                     armBlend();
                     return;
-                }
                 case Blend::Stage::Armed: {
                     if (nextId != blend.toId || blend.next->failed()) {
                         bool moved = nextId != blend.toId;
@@ -2313,10 +2332,15 @@ namespace Player {
 
     void poll() {
         if (sleepDeadline && !sleepFading && std::chrono::steady_clock::now() >= *sleepDeadline) {
-            startSleepFade();
+            if (status == State::Playing && session && !suspended) {
+                startSleepFade();
+            } else {
+                pause();
+                clearSleepTimer();
+            }
         }
-        if (sleepSongs == 1 && !sleepFading && status == State::Playing && session && session->duration() > 0.0 &&
-            session->duration() - session->position() <= SLEEP_FADE_SECONDS) {
+        if (sleepSongs == 1 && !sleepFading && status == State::Playing && !suspended && session &&
+            session->duration() > 0.0 && session->duration() - session->position() <= SLEEP_FADE_SECONDS) {
             startSleepFade();
         }
         if (sleepFading && AudioOutput::fadeOutDone()) {
@@ -2838,7 +2862,6 @@ namespace Player {
     }
 
     void pause() {
-        cancelSleepFade();
         ++selection;
         if (status == State::Loading) {
             autoplay = false;
@@ -2846,6 +2869,7 @@ namespace Player {
         if (session) {
             session->setPaused(true);
         }
+        cancelSleepFade();
         if (status == State::Playing) {
             status = State::Paused;
         }
@@ -2931,6 +2955,9 @@ namespace Player {
     }
 
     void suspend() {
+        if (sleepFading) {
+            clearSleepTimer();
+        }
         endTemporary(false);
         suspended = true;
         if (status == State::Loading) {
@@ -3087,6 +3114,7 @@ namespace Player {
     void setSleepTimer(int minutes) {
         minutes = std::clamp(minutes, 0, 180);
         sleepMinutes = minutes;
+        sleepSongsConfigured = 0;
         sleepSongs = 0;
         sleepDeadline.reset();
         sleepFading = false;
@@ -3098,6 +3126,7 @@ namespace Player {
 
     void setSleepTimerSongs(int songs) {
         songs = std::clamp(songs, 0, 50);
+        sleepSongsConfigured = songs;
         sleepSongs = songs;
         sleepMinutes = 0;
         sleepDeadline.reset();
@@ -3107,6 +3136,10 @@ namespace Player {
 
     int sleepTimer() {
         return sleepMinutes;
+    }
+
+    int sleepTimerSongs() {
+        return sleepSongsConfigured;
     }
 
     int sleepTimerRemaining() {

@@ -611,10 +611,9 @@ namespace PlayerBar {
             int songsRemaining = Player::sleepTimerSongsRemaining();
             if (!blocked && (remaining > 0 || songsRemaining > 0) &&
                 NewUi::hit(hitX, hitY, MusicRows::GLYPH_HIT, MusicRows::GLYPH_HIT)) {
-                std::string timer = remaining > 0 ? "定时关闭剩余 " + std::to_string(remaining) + " 分钟"
-                                                  : "播放剩余 " + std::to_string(songsRemaining) + " 首后关闭";
-                Page::tooltip((playing ? std::string("暂停") : std::string("播放")) + " · " + timer,
-                              hitX, hitY, MusicRows::GLYPH_HIT, MusicRows::GLYPH_HIT);
+                std::string timer = remaining > 0 ? "剩余 " + std::to_string(remaining) + " 分钟后暂停"
+                                                  : "播完剩余 " + std::to_string(songsRemaining) + " 首后暂停";
+                Page::tooltip(timer, hitX, hitY, MusicRows::GLYPH_HIT, MusicRows::GLYPH_HIT);
             }
         }
 

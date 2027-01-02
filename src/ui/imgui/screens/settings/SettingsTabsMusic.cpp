@@ -288,50 +288,51 @@ namespace SettingsScreen::detail {
                                      "settings#balance", "音量平衡", [] { return Player::volumeBalance(); },
                                      [](bool on) { Player::setVolumeBalance(on); },
                                      "响度 音量 均衡 效果 播放音效 balance normalize"),
-                              Row::toggle(
-                                      "settings#automix", "智能过渡", [] { return Player::automix(); },
-                                      [](bool on) { Player::setAutomix(on); },
-                                      "过渡 自动混音 效果 播放音效 automix transition"),
-                              Row::toggle(
-                                      "settings#crossfade", "交叉淡入淡出", [] { return Player::crossfade(); },
-                                      [](bool on) { Player::setCrossfade(on); },
-                                      "无缝播放 交叉淡入 淡出 过渡 crossfade gapless"),
-                              Row::select(
-                                      "settings#crossfadeDuration", "交叉淡入淡出时长",
-                                      [] {
-                                          return ModeBinding::mapped<int>(
-                                                  "settings#crossfadeDuration", [] { return Player::crossfadeDuration(); },
-                                                  [](int value) { Player::setCrossfadeDuration(value); },
-                                                  {{1, "1 秒"}, {3, "3 秒"}, {5, "5 秒"}, {8, "8 秒"},
-                                                   {10, "10 秒"}, {15, "15 秒"}},
-                                                  "5 秒");
-                                      },
-                                      "交叉淡入 淡出 时长 秒 crossfade duration", DEVICE_W,
-                                      [] { return Player::crossfade(); }),
-                              Row::select(
-                                      "settings#sleepTimer", "定时关闭",
-                                      [] {
-                                          return ModeBinding::mapped<int>(
-                                                  "settings#sleepTimer", [] { return Player::sleepTimer(); },
-                                                  [](int value) { Player::setSleepTimer(value); },
-                                                  {{0, "关闭"}, {15, "15 分钟后"}, {30, "30 分钟后"},
-                                                   {45, "45 分钟后"}, {60, "1 小时后"}, {90, "1.5 小时后"},
-                                                   {120, "2 小时后"}},
-                                                  "关闭");
-                                      },
-                                      "定时关闭 睡眠 定时器 平滑淡出 sleep timer", DEVICE_W),
-                              Row::select(
-                                      "settings#sleepTimerSongs", "按歌曲数量关闭",
-                                      [] {
-                                          return ModeBinding::mapped<int>(
-                                                  "settings#sleepTimerSongs", [] { return Player::sleepTimerSongsRemaining(); },
-                                                  [](int value) { Player::setSleepTimerSongs(value); },
-                                                  {{0, "关闭"}, {1, "播放 1 首后"}, {2, "播放 2 首后"},
-                                                   {3, "播放 3 首后"}, {5, "播放 5 首后"}, {10, "播放 10 首后"}},
-                                                  "关闭");
-                                      },
-                                      "定时关闭 播放歌曲 数量 首 song count sleep timer", DEVICE_W),
-                              Row::action(
+                             Row::toggle(
+                                     "settings#automix", "智能过渡", [] { return Player::automix(); },
+                                     [](bool on) { Player::setAutomix(on); },
+                                     "过渡 自动混音 效果 播放音效 automix transition"),
+                             Row::toggle(
+                                     "settings#crossfade", "交叉淡入淡出", [] { return Player::crossfade(); },
+                                     [](bool on) { Player::setCrossfade(on); },
+                                     "无缝播放 交叉淡入 淡出 过渡 crossfade gapless"),
+                             Row::select(
+                                     "settings#crossfadeDuration", "交叉淡入淡出时长",
+                                     [] {
+                                         return ModeBinding::mapped<int>(
+                                                 "settings#crossfadeDuration",
+                                                 [] { return Player::crossfadeDuration(); },
+                                                 [](int value) { Player::setCrossfadeDuration(value); },
+                                                 {{1, "1 秒"}, {3, "3 秒"}, {5, "5 秒"}, {8, "8 秒"},
+                                                  {10, "10 秒"}, {15, "15 秒"}},
+                                                 "5 秒");
+                                     },
+                                     "交叉淡入 淡出 时长 秒 crossfade duration", DEVICE_W,
+                                     [] { return Player::crossfade(); }),
+                             Row::select(
+                                     "settings#sleepTimer", "定时关闭",
+                                     [] {
+                                         return ModeBinding::mapped<int>(
+                                                 "settings#sleepTimer", [] { return Player::sleepTimer(); },
+                                                 [](int value) { Player::setSleepTimer(value); },
+                                                 {{0, "关闭"}, {15, "15 分钟后"}, {30, "30 分钟后"},
+                                                  {45, "45 分钟后"}, {60, "1 小时后"}, {90, "1.5 小时后"},
+                                                  {120, "2 小时后"}},
+                                                 "关闭");
+                                     },
+                                     "定时关闭 睡眠 定时器 平滑淡出 sleep timer", DEVICE_W),
+                             Row::select(
+                                     "settings#sleepTimerSongs", "按歌曲数量关闭",
+                                     [] {
+                                         return ModeBinding::mapped<int>(
+                                                 "settings#sleepTimerSongs", [] { return Player::sleepTimerSongs(); },
+                                                 [](int value) { Player::setSleepTimerSongs(value); },
+                                                 {{0, "关闭"}, {1, "播放 1 首后"}, {2, "播放 2 首后"},
+                                                  {3, "播放 3 首后"}, {5, "播放 5 首后"}, {10, "播放 10 首后"}},
+                                                 "关闭");
+                                     },
+                                     "定时关闭 播放歌曲 数量 首 song count sleep timer", DEVICE_W),
+                             Row::action(
                                      "settings#equalizer", "音效和均衡器", "打开", Icon::AUDIO_LINES,
                                      [] {
                                          EqualizerDialog::open(Page::controlRight(),
