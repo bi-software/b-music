@@ -26,6 +26,7 @@ namespace Services {
 
     void poll() {
         MusicApi::poll();
+        Account::poll();
         Login::poll();
         MusicSearch::poll();
         Player::poll();

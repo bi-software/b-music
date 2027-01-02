@@ -1197,4 +1197,24 @@ struct MsgUnreadCountResult {
   std::string raw_json;
 };
 
+struct MusicPlayReport {
+  std::int64_t id = 0;
+  std::int64_t artist_id = 0;
+  int played_sec = 0;
+  int duration_sec = 0;
+  std::string end = "playend";
+  bool local = false;
+  std::int64_t source_id = 0;
+  std::string source_type = "list";
+  int bitrate_kbps = 320;
+  std::int64_t start_time_ms = 0;
+  bool background = false;
+  int fee = 0;
+  std::string play_mode = "circulation";
+  std::int64_t music_effect_id = -1;
+  bool device_effect = false;
+  bool cloud_disk = false;
+  bool is_heart = false;
+};
+
 }

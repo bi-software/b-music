@@ -63,6 +63,7 @@ namespace Shelf {
 
     const Recent& recent();
     void refreshRecent();
+    void notifyPlayed();
     const Cloud& cloud();
     void moreCloud();
     void refreshCloud();

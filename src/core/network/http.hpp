@@ -78,7 +78,6 @@ struct ApiRequestOptions {
   long connect_timeout_ms = 0;
   long read_timeout_ms = 0;
   std::vector<std::pair<std::string, std::string>> extra_headers;
-  std::string os;
 };
 
 class HttpClient {

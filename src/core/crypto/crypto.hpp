@@ -90,6 +90,8 @@ Result<std::vector<std::uint8_t>>
 gzip_decompress(std::span<const std::uint8_t> data);
 Result<std::vector<std::uint8_t>>
 zlib_compress(std::span<const std::uint8_t> data);
+Result<std::vector<std::uint8_t>>
+zip_single_file(std::string_view filename, std::span<const std::uint8_t> data);
 bool is_gzip_compressed(std::span<const std::uint8_t> data) noexcept;
 
 std::vector<std::uint8_t>
@@ -181,5 +183,8 @@ std::string anonymous_username(std::string_view device_id = {});
 std::string watchman_generate_otp();
 std::string watchman_generate_token(std::string_view otp = {},
                                     std::string_view did = {});
+Result<std::vector<std::uint8_t>>
+ncbl_encode_dawn_log(std::string_view log_payload, std::string_view cookie_json,
+                     std::uint32_t seq = 1);
 
 }
