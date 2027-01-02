@@ -83,7 +83,7 @@ namespace FontPicker {
                 return;
             }
             LyricFonts::set(slot, picked);
-            if (picked.file.empty()) {
+            if (picked.file.empty() || slot == UiFont::LYRIC_TASKBAR) {
                 return;
             }
             auto now = Clock::now();
@@ -359,14 +359,15 @@ namespace FontPicker {
             bool resetUi = ui.file == removeFile || ui.boldFile == removeFile;
             std::string affected = resetUi ? "界面" : "";
             std::vector<int> resetLyrics;
-            for (int target : {UiFont::LYRIC_SCROLL, UiFont::LYRIC_MOTION, UiFont::LYRIC_DESKTOP}) {
+            for (int target = 0; target < UiFont::LYRIC_PREVIEW; ++target) {
                 if (LyricFonts::current(target).file == removeFile) {
                     resetLyrics.push_back(target);
                     if (!affected.empty()) {
                         affected += "、";
                     }
                     affected += target == UiFont::LYRIC_SCROLL ? "滚动歌词"
-                            : target == UiFont::LYRIC_MOTION ? "动态歌词" : "桌面歌词";
+                            : target == UiFont::LYRIC_MOTION ? "动态歌词"
+                            : target == UiFont::LYRIC_TASKBAR ? "任务栏歌词" : "桌面歌词";
                 }
             }
             float left = x + Dialog::PAD;
@@ -415,6 +416,7 @@ namespace FontPicker {
             const char* heading = uiMode            ? "界面字体"
                     : slot == UiFont::LYRIC_SCROLL  ? "滚动歌词字体"
                     : slot == UiFont::LYRIC_DESKTOP ? "桌面歌词字体"
+                    : slot == UiFont::LYRIC_TASKBAR ? "任务栏歌词字体"
                                                     : "动态歌词字体";
             if (Dialog::header(DIALOG, heading, x, y, w)) {
                 return;
@@ -443,7 +445,8 @@ namespace FontPicker {
             UiRender::roundRect(left, previewY, width, PREVIEW_H, Dialog::FIELD_RADIUS, UiTheme::surfaceSunken());
             int family = UiFont::PREVIEW;
             if (picked.file.empty()) {
-                family = uiMode ? UiFont::MEDIUM : (slot == UiFont::LYRIC_MOTION ? UiFont::SERIF : UiFont::STRONG);
+                family = uiMode || slot == UiFont::LYRIC_TASKBAR ? UiFont::MEDIUM
+                        : slot == UiFont::LYRIC_MOTION ? UiFont::SERIF : UiFont::STRONG;
             }
             std::string sample = UiFont::fitEnd(SAMPLE, family, PREVIEW_SIZE, width - 32.0f);
             float sampleW = UiFont::width(sample, family, PREVIEW_SIZE);

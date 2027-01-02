@@ -30,7 +30,8 @@ namespace UiFont {
     constexpr int MOTION_LYRIC = SCROLL_LYRIC + 2;
     constexpr int MOTION_NOTE = SCROLL_LYRIC + 3;
     constexpr int DESKTOP_LYRIC = SCROLL_LYRIC + 4;
-    constexpr int PREVIEW = SCROLL_LYRIC + 5;
+    constexpr int TASKBAR_LYRIC = SCROLL_LYRIC + 5;
+    constexpr int PREVIEW = SCROLL_LYRIC + 6;
     constexpr int FAMILY_COUNT = PREVIEW + 1;
 
     extern ImFont* baseFonts[FAMILY_COUNT];
@@ -98,8 +99,9 @@ namespace UiFont {
     constexpr int LYRIC_SCROLL = 0;
     constexpr int LYRIC_MOTION = 1;
     constexpr int LYRIC_DESKTOP = 2;
-    constexpr int LYRIC_PREVIEW = 3;
-    constexpr int LYRIC_SLOTS = 4;
+    constexpr int LYRIC_TASKBAR = 3;
+    constexpr int LYRIC_PREVIEW = 4;
+    constexpr int LYRIC_SLOTS = 5;
 
     struct LyricFont {
         std::string file;
@@ -111,6 +113,7 @@ namespace UiFont {
 
     void requestLyricFont(int slot, const LyricFont& font);
     bool lyricFontLoaded(int slot);
+    int taskbarFamily(const std::string& text);
     unsigned lyricGeneration(int slot);
     void setFlat(bool on);
 
