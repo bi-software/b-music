@@ -17,6 +17,7 @@
 #include <windows.h>
 
 #include "imgui_impl_opengl3.h"
+#include "ui/imgui/gl/ShaderUtil.h"
 #include "ui/imgui/gl/UiGL.h"
 #endif
 
@@ -24,6 +25,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -1732,6 +1734,28 @@ namespace DesktopLyrics {
         constexpr GLenum BGRA = 0x80E1;
         constexpr const wchar_t* CLASS_NAME = L"BMusicDesktopLyrics";
 
+        struct RenderTarget {
+            GLuint fbo = 0;
+            GLuint tex = 0;
+            int w = 0;
+            int h = 0;
+            GLint internalFormat = 0;
+
+            void release() {
+                if (fbo != 0) {
+                    UiGL::DeleteFramebuffers(1, &fbo);
+                    fbo = 0;
+                }
+                if (tex != 0) {
+                    UiGL::DeleteTextures(1, &tex);
+                    tex = 0;
+                }
+                w = 0;
+                h = 0;
+                internalFormat = 0;
+            }
+        };
+
         HWND window = nullptr;
         HWND host = nullptr;
         HDC memory = nullptr;
@@ -1744,6 +1768,54 @@ namespace DesktopLyrics {
         GLuint framebuffer = 0;
         int targetW = 0;
         int targetH = 0;
+
+        RenderTarget gpuShadowTarget;
+        RenderTarget gpuContentTarget;
+        RenderTarget gpuChromeTarget;
+        RenderTarget gpuChromeShadowTarget;
+        RenderTarget gpuHalfTempTarget;
+        RenderTarget gpuBloomTarget;
+        RenderTarget gpuChromeBloomTarget;
+        RenderTarget gpuFinalTarget;
+        GLuint gpuQuadVao = 0;
+        GLuint gpuDownProgram = 0;
+        GLuint gpuBlurProgram = 0;
+        GLuint gpuCompProgram = 0;
+        bool gpuShaderTried = false;
+        bool gpuShaderReady = false;
+        GLint locDownSrc = -1;
+        GLint locDownFullSize = -1;
+        GLint locBlurSrc = -1;
+        GLint locBlurSize = -1;
+        GLint locBlurAxis = -1;
+        GLint locBlurSigma = -1;
+        GLint locCompContent = -1;
+        GLint locCompShadow = -1;
+        GLint locCompBloom = -1;
+        GLint locCompChrome = -1;
+        GLint locCompChromeShadow = -1;
+        GLint locCompChromeBloom = -1;
+        GLint locCompSize = -1;
+        GLint locCompHalfSize = -1;
+        GLint locCompDrop = -1;
+        GLint locCompActiveScale = -1;
+        GLint locCompMask = -1;
+        GLint locCompRegion = -1;
+        GLint locCompWithChrome = -1;
+
+        GLuint pboIds[2] = {0, 0};
+        size_t pboCapacity = 0;
+        int pboSlot = 0;
+        int pboPendingSlot = 0;
+        bool pboPending = false;
+        int pboPendingW = 0;
+        int pboPendingH = 0;
+        int pboPendingX = 0;
+        int pboPendingY = 0;
+        uint64_t lastPresentHash = 0;
+        int lastPresentedW = 0;
+        int lastPresentedH = 0;
+
         std::vector<unsigned char> pixels;
         std::vector<unsigned char> lastFrame;
         ImDrawList* shadowList = nullptr;
@@ -2097,6 +2169,10 @@ namespace DesktopLyrics {
                 ShowWindow(window, SW_HIDE);
             }
             visible = false;
+            pboPending = false;
+            lastPresentHash = 0;
+            lastPresentedW = 0;
+            lastPresentedH = 0;
             items.clear();
             built = Key();
             placed = false;
@@ -2106,6 +2182,635 @@ namespace DesktopLyrics {
             lockShown = 0.0f;
             inside = 0.0f;
             timed = false;
+        }
+
+        uint64_t fnvMixBytes(uint64_t h, const void* data, size_t len) {
+            const auto* bytes = static_cast<const unsigned char*>(data);
+            for (size_t i = 0; i < len; i++) {
+                h ^= (uint64_t) bytes[i];
+                h *= 1099511628211ull;
+            }
+            return h;
+        }
+
+        template <typename T>
+        uint64_t fnvMixVal(uint64_t h, const T& val) {
+            return fnvMixBytes(h, &val, sizeof(T));
+        }
+
+        uint64_t hashDrawList(uint64_t h, const ImDrawList* list) {
+            if (list == nullptr) {
+                return fnvMixVal<uint32_t>(h, 0);
+            }
+            h = fnvMixVal(h, list->VtxBuffer.Size);
+            if (list->VtxBuffer.Size > 0) {
+                h = fnvMixBytes(h, list->VtxBuffer.Data, (size_t) list->VtxBuffer.Size * sizeof(ImDrawVert));
+            }
+            h = fnvMixVal(h, list->IdxBuffer.Size);
+            if (list->IdxBuffer.Size > 0) {
+                h = fnvMixBytes(h, list->IdxBuffer.Data, (size_t) list->IdxBuffer.Size * sizeof(ImDrawIdx));
+            }
+            h = fnvMixVal(h, list->CmdBuffer.Size);
+            for (int i = 0; i < list->CmdBuffer.Size; i++) {
+                const ImDrawCmd& cmd = list->CmdBuffer[i];
+                h = fnvMixVal(h, cmd.ClipRect);
+                h = fnvMixVal(h, cmd.VtxOffset);
+                h = fnvMixVal(h, cmd.IdxOffset);
+                h = fnvMixVal(h, cmd.ElemCount);
+                ImTextureID texId = cmd.GetTexID();
+                h = fnvMixVal(h, texId);
+                uintptr_t cb = reinterpret_cast<uintptr_t>(cmd.UserCallback);
+                h = fnvMixVal(h, cb);
+                h = fnvMixVal(h, cmd.UserCallbackDataSize);
+                if (cmd.UserCallback != nullptr && cmd.UserCallback != ImDrawCallback_ResetRenderState &&
+                    cmd.UserCallbackData != nullptr && cmd.UserCallbackDataSize > 0) {
+                    const auto* raw = static_cast<const unsigned char*>(cmd.UserCallbackData);
+                    size_t total = (size_t) cmd.UserCallbackDataSize;
+                    constexpr size_t frameOff = offsetof(ShaderUtil::Header, frame);
+                    if (total >= sizeof(ShaderUtil::Header)) {
+                        h = fnvMixBytes(h, raw, frameOff);
+                        constexpr size_t afterFrame = frameOff + sizeof(int);
+                        h = fnvMixBytes(h, raw + afterFrame, total - afterFrame);
+                    } else {
+                        h = fnvMixBytes(h, raw, total);
+                    }
+                }
+            }
+            return h;
+        }
+
+        uint64_t computeFrameHash(int w, int h, bool withChrome, bool& atlasDirty) {
+            atlasDirty = false;
+            uint64_t hash = 14695981039346656037ull;
+            hash = fnvMixVal(hash, w);
+            hash = fnvMixVal(hash, h);
+            hash = fnvMixVal(hash, withChrome);
+            hash = fnvMixVal(hash, activeScale);
+            float bSize = baseSize();
+            hash = fnvMixVal(hash, bSize);
+            hash = fnvMixVal(hash, maskCenter);
+            hash = fnvMixVal(hash, maskCore);
+            hash = fnvMixVal(hash, regionTop);
+            hash = fnvMixVal(hash, regionBottom);
+            hash = fnvMixVal(hash, regionMargin);
+            ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+            if (atlas != nullptr) {
+                hash = fnvMixVal(hash, atlas->TexList.Size);
+                for (int i = 0; i < atlas->TexList.Size; i++) {
+                    const ImTextureData* tex = atlas->TexList[i];
+                    if (tex == nullptr) {
+                        continue;
+                    }
+                    if (tex->Status != ImTextureStatus_OK) {
+                        atlasDirty = true;
+                    }
+                    hash = fnvMixVal(hash, tex->UniqueID);
+                    hash = fnvMixVal(hash, tex->TexID);
+                    hash = fnvMixVal(hash, tex->Width);
+                    hash = fnvMixVal(hash, tex->Height);
+                    hash = fnvMixVal(hash, tex->UsedRect);
+                }
+            }
+            hash = hashDrawList(hash, shadowList);
+            hash = hashDrawList(hash, contentList);
+            if (withChrome) {
+                hash = hashDrawList(hash, chromeList);
+                hash = hashDrawList(hash, chromeShadowList);
+            }
+            if (hash == 0) {
+                hash = 1;
+            }
+            return hash;
+        }
+
+        GLuint compileGlStage(GLenum type, const char* src) {
+            GLuint s = UiGL::CreateShader(type);
+            UiGL::ShaderSource(s, 1, &src, nullptr);
+            UiGL::CompileShader(s);
+            GLint ok = 0;
+            UiGL::GetShaderiv(s, UGL_COMPILE_STATUS, &ok);
+            if (ok == 0) {
+                UiGL::DeleteShader(s);
+                return 0;
+            }
+            return s;
+        }
+
+        GLuint buildGlProgram(const char* vsSrc, const char* fsSrc) {
+            GLuint vs = compileGlStage(UGL_VERTEX_SHADER, vsSrc);
+            if (vs == 0) {
+                return 0;
+            }
+            GLuint fs = compileGlStage(UGL_FRAGMENT_SHADER, fsSrc);
+            if (fs == 0) {
+                UiGL::DeleteShader(vs);
+                return 0;
+            }
+            GLuint prog = UiGL::CreateProgram();
+            UiGL::AttachShader(prog, vs);
+            UiGL::AttachShader(prog, fs);
+            UiGL::LinkProgram(prog);
+            UiGL::DetachShader(prog, vs);
+            UiGL::DetachShader(prog, fs);
+            UiGL::DeleteShader(vs);
+            UiGL::DeleteShader(fs);
+            GLint ok = 0;
+            UiGL::GetProgramiv(prog, UGL_LINK_STATUS, &ok);
+            if (ok == 0) {
+                UiGL::DeleteProgram(prog);
+                return 0;
+            }
+            return prog;
+        }
+
+        bool ensureGpuCompositor() {
+            if (gpuShaderTried) {
+                return gpuShaderReady;
+            }
+            gpuShaderTried = true;
+            static const char* FULLSCREEN_VS = R"GLSL(#version 150 core
+void main() {
+    vec2 pos[6] = vec2[6](
+        vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
+        vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0)
+    );
+    gl_Position = vec4(pos[gl_VertexID], 0.0, 1.0);
+}
+)GLSL";
+            static const char* DOWN_FS = R"GLSL(#version 150 core
+uniform sampler2D u_src;
+uniform vec2 u_fullSize;
+out vec4 fragColor;
+void main() {
+    ivec2 fullSz = ivec2(u_fullSize + 0.5);
+    ivec2 hp = ivec2(gl_FragCoord.xy);
+    int x0 = hp.x * 2;
+    int y0 = hp.y * 2;
+    float sum = 0.0;
+    for (int dy = 0; dy < 2; dy++) {
+        int ty = y0 + dy;
+        if (ty >= fullSz.y) continue;
+        int glY = fullSz.y - 1 - ty;
+        for (int dx = 0; dx < 2; dx++) {
+            int tx = x0 + dx;
+            if (tx >= fullSz.x) continue;
+            sum += texelFetch(u_src, ivec2(tx, glY), 0).a * 0.25;
+        }
+    }
+    fragColor = vec4(sum, 0.0, 0.0, 1.0);
+}
+)GLSL";
+            static const char* BLUR_FS = R"GLSL(#version 150 core
+uniform sampler2D u_src;
+uniform vec2 u_size;
+uniform vec2 u_axis;
+uniform float u_sigma;
+out vec4 fragColor;
+void main() {
+    ivec2 sz = ivec2(u_size + 0.5);
+    ivec2 axis = ivec2(round(u_axis));
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    if (u_sigma <= 0.3) {
+        fragColor = vec4(texelFetch(u_src, p, 0).r, 0.0, 0.0, 1.0);
+        return;
+    }
+    int radius = min(28, int(ceil(u_sigma * 3.0)));
+    float inv2s2 = -0.5 / (u_sigma * u_sigma);
+    float norm = 0.0;
+    for (int i = -radius; i <= radius; i++) {
+        norm += exp(float(i * i) * inv2s2);
+    }
+    float acc = 0.0;
+    for (int i = -radius; i <= radius; i++) {
+        ivec2 c = p + axis * i;
+        if (c.x >= 0 && c.x < sz.x && c.y >= 0 && c.y < sz.y) {
+            float w = exp(float(i * i) * inv2s2);
+            acc += texelFetch(u_src, c, 0).r * w;
+        }
+    }
+    fragColor = vec4(acc / max(norm, 1e-5), 0.0, 0.0, 1.0);
+}
+)GLSL";
+            static const char* COMP_FS = R"GLSL(#version 150 core
+uniform sampler2D u_content;
+uniform sampler2D u_shadow;
+uniform sampler2D u_bloom;
+uniform sampler2D u_chrome;
+uniform sampler2D u_chromeShadow;
+uniform sampler2D u_chromeBloom;
+uniform vec2 u_size;
+uniform vec2 u_halfSize;
+uniform vec2 u_drop;
+uniform float u_activeScale;
+uniform vec2 u_mask;
+uniform vec3 u_region;
+uniform int u_withChrome;
+out vec4 fragColor;
+
+float smooth01(float t) {
+    t = clamp(t, 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+float fadeAt(float y) {
+    float coreTop = u_mask.x - u_mask.y;
+    float coreBottom = u_mask.x + u_mask.y;
+    if (y >= coreTop && y <= coreBottom) {
+        return 1.0;
+    }
+    if (y < coreTop) {
+        if (y >= u_region.x) {
+            float t = (coreTop - y) / max(1.0, coreTop - u_region.x);
+            return 1.0 - (1.0 - 0.72) * smooth01(t);
+        }
+        float start = min(coreTop, u_region.x);
+        float base = coreTop < u_region.x ? 1.0 : 0.72;
+        return base * (1.0 - smooth01((start - y) / u_region.z));
+    }
+    if (y <= u_region.y) {
+        float t = (y - coreBottom) / max(1.0, u_region.y - coreBottom);
+        return 1.0 - (1.0 - 0.72) * smooth01(t);
+    }
+    float start = max(coreBottom, u_region.y);
+    float base = coreBottom > u_region.y ? 1.0 : 0.72;
+    return base * (1.0 - smooth01((y - start) / u_region.z));
+}
+
+float sampleTight(sampler2D tex, int x, int y, ivec2 sz) {
+    float acc = 0.0;
+    for (int dy = -1; dy <= 1; dy++) {
+        int ty = y + dy;
+        if (ty < 0 || ty >= sz.y) continue;
+        int glY = sz.y - 1 - ty;
+        float wy = dy == 0 ? 0.5 : 0.25;
+        for (int dx = -1; dx <= 1; dx++) {
+            int tx = x + dx;
+            if (tx < 0 || tx >= sz.x) continue;
+            float wx = dx == 0 ? 0.5 : 0.25;
+            acc += texelFetch(tex, ivec2(tx, glY), 0).a * wx * wy;
+        }
+    }
+    return acc;
+}
+
+float sampleWide(sampler2D bloomTex, float x, float y, float dropY) {
+    float sx = clamp((x + 0.5) * 0.5 - 0.5, 0.0, max(0.0, u_halfSize.x - 1.0));
+    float sy = clamp((y - dropY + 0.5) * 0.5 - 0.5, 0.0, max(0.0, u_halfSize.y - 1.0));
+    return texture(bloomTex, vec2((sx + 0.5) / u_halfSize.x, (sy + 0.5) / u_halfSize.y)).r;
+}
+
+float shadeOf(float tightVal, float wideVal, float gain) {
+    float inner = min(tightVal * 0.62 * gain, 1.0);
+    float outer = min(wideVal * 0.62 * gain, 1.0);
+    return 1.0 - (1.0 - inner) * (1.0 - outer);
+}
+
+void main() {
+    ivec2 sz = ivec2(u_size + 0.5);
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    int x = p.x;
+    int y = p.y;
+    int glY = sz.y - 1 - y;
+    vec4 src = texelFetch(u_content, ivec2(x, glY), 0);
+    float a = src.a;
+    vec3 rgb = min(vec3(a), src.rgb);
+    float tightVal = sampleTight(u_shadow, x, y, sz);
+    float wideVal = sampleWide(u_bloom, float(x), float(y), u_drop.x);
+    float shade = shadeOf(tightVal, wideVal, 1.0);
+    float fade = fadeAt((float(y) + 0.5) / u_activeScale);
+    a *= fade;
+    rgb *= fade;
+    shade *= fade;
+    float alpha = a + shade * (1.0 - a);
+    if (u_withChrome != 0) {
+        vec4 csrc = texelFetch(u_chrome, ivec2(x, glY), 0);
+        float ca = csrc.a;
+        vec3 crgb = min(vec3(ca), csrc.rgb);
+        float ct = sampleTight(u_chromeShadow, x, y, sz);
+        float cw = sampleWide(u_chromeBloom, float(x), float(y), u_drop.y);
+        float cs = shadeOf(ct, cw, 2.4);
+        float under = ca + cs * (1.0 - ca);
+        float keep = 1.0 - alpha;
+        rgb += crgb * keep;
+        alpha += under * keep;
+    }
+    alpha = clamp(alpha, 0.0, 1.0);
+    rgb = min(vec3(alpha), clamp(rgb, 0.0, 1.0));
+    fragColor = vec4(rgb, alpha);
+}
+)GLSL";
+            gpuDownProgram = buildGlProgram(FULLSCREEN_VS, DOWN_FS);
+            gpuBlurProgram = buildGlProgram(FULLSCREEN_VS, BLUR_FS);
+            gpuCompProgram = buildGlProgram(FULLSCREEN_VS, COMP_FS);
+            if (gpuDownProgram == 0 || gpuBlurProgram == 0 || gpuCompProgram == 0) {
+                if (gpuDownProgram != 0) UiGL::DeleteProgram(gpuDownProgram);
+                if (gpuBlurProgram != 0) UiGL::DeleteProgram(gpuBlurProgram);
+                if (gpuCompProgram != 0) UiGL::DeleteProgram(gpuCompProgram);
+                gpuDownProgram = gpuBlurProgram = gpuCompProgram = 0;
+                return false;
+            }
+            if (gpuQuadVao == 0) {
+                UiGL::GenVertexArrays(1, &gpuQuadVao);
+            }
+            locDownSrc = UiGL::GetUniformLocation(gpuDownProgram, "u_src");
+            locDownFullSize = UiGL::GetUniformLocation(gpuDownProgram, "u_fullSize");
+            locBlurSrc = UiGL::GetUniformLocation(gpuBlurProgram, "u_src");
+            locBlurSize = UiGL::GetUniformLocation(gpuBlurProgram, "u_size");
+            locBlurAxis = UiGL::GetUniformLocation(gpuBlurProgram, "u_axis");
+            locBlurSigma = UiGL::GetUniformLocation(gpuBlurProgram, "u_sigma");
+            locCompContent = UiGL::GetUniformLocation(gpuCompProgram, "u_content");
+            locCompShadow = UiGL::GetUniformLocation(gpuCompProgram, "u_shadow");
+            locCompBloom = UiGL::GetUniformLocation(gpuCompProgram, "u_bloom");
+            locCompChrome = UiGL::GetUniformLocation(gpuCompProgram, "u_chrome");
+            locCompChromeShadow = UiGL::GetUniformLocation(gpuCompProgram, "u_chromeShadow");
+            locCompChromeBloom = UiGL::GetUniformLocation(gpuCompProgram, "u_chromeBloom");
+            locCompSize = UiGL::GetUniformLocation(gpuCompProgram, "u_size");
+            locCompHalfSize = UiGL::GetUniformLocation(gpuCompProgram, "u_halfSize");
+            locCompDrop = UiGL::GetUniformLocation(gpuCompProgram, "u_drop");
+            locCompActiveScale = UiGL::GetUniformLocation(gpuCompProgram, "u_activeScale");
+            locCompMask = UiGL::GetUniformLocation(gpuCompProgram, "u_mask");
+            locCompRegion = UiGL::GetUniformLocation(gpuCompProgram, "u_region");
+            locCompWithChrome = UiGL::GetUniformLocation(gpuCompProgram, "u_withChrome");
+            gpuShaderReady = true;
+            return true;
+        }
+
+        bool ensureRenderTarget(RenderTarget& rt, int w, int h, GLint internalFmt, GLenum dataType, GLint filter) {
+            if (rt.fbo != 0 && rt.tex != 0 && rt.w == w && rt.h == h && rt.internalFormat == internalFmt) {
+                return true;
+            }
+            if (rt.tex == 0) {
+                UiGL::GenTextures(1, &rt.tex);
+            }
+            if (rt.fbo == 0) {
+                UiGL::GenFramebuffers(1, &rt.fbo);
+            }
+            UiGL::ActiveTexture(UGL_TEXTURE0);
+            UiGL::BindTexture(UGL_TEXTURE_2D, rt.tex);
+            UiGL::TexParameteri(UGL_TEXTURE_2D, UGL_TEXTURE_MIN_FILTER, filter);
+            UiGL::TexParameteri(UGL_TEXTURE_2D, UGL_TEXTURE_MAG_FILTER, filter);
+            UiGL::TexParameteri(UGL_TEXTURE_2D, UGL_TEXTURE_WRAP_S, UGL_CLAMP_TO_EDGE);
+            UiGL::TexParameteri(UGL_TEXTURE_2D, UGL_TEXTURE_WRAP_T, UGL_CLAMP_TO_EDGE);
+            UiGL::TexImage2D(UGL_TEXTURE_2D, 0, internalFmt, w, h, 0, UGL_RGBA, dataType, nullptr);
+            UiGL::BindFramebuffer(UGL_FRAMEBUFFER, rt.fbo);
+            UiGL::FramebufferTexture2D(UGL_FRAMEBUFFER, UGL_COLOR_ATTACHMENT0, UGL_TEXTURE_2D, rt.tex, 0);
+            bool complete = UiGL::CheckFramebufferStatus == nullptr ||
+                    UiGL::CheckFramebufferStatus(UGL_FRAMEBUFFER) == UGL_FRAMEBUFFER_COMPLETE;
+            if (!complete && internalFmt == UGL_RGBA16F) {
+                return ensureRenderTarget(rt, w, h, UGL_RGBA8, UGL_UNSIGNED_BYTE, filter);
+            }
+            rt.w = w;
+            rt.h = h;
+            rt.internalFormat = internalFmt;
+            return complete;
+        }
+
+        void renderListToTarget(ImDrawList* list, const RenderTarget& rt, int w, int h) {
+            ImDrawData data;
+            data.Valid = true;
+            data.DisplayPos = ImVec2(0.0f, 0.0f);
+            data.DisplaySize = ImVec2((float) w, (float) h);
+            data.FramebufferScale = ImVec2(1.0f, 1.0f);
+            ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+            data.Textures = atlas != nullptr ? &atlas->TexList : &ImGui::GetPlatformIO().Textures;
+            data.AddDrawList(list);
+            UiGL::BindFramebuffer(UGL_FRAMEBUFFER, rt.fbo);
+            UiGL::Viewport(0, 0, w, h);
+            UiGL::Disable(SCISSOR_TEST);
+            UiGL::ClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+            UiGL::Clear(UGL_COLOR_BUFFER_BIT);
+            ImGui_ImplOpenGL3_RenderDrawData(&data);
+        }
+
+        void uploadLayeredSurface(int x, int y, int w, int h) {
+            POINT position = {x, y};
+            SIZE size = {w, h};
+            POINT source = {0, 0};
+            BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+            HDC screen = GetDC(nullptr);
+            UpdateLayeredWindow(window, screen, &position, &size, memory, &source, 0, &blend, ULW_ALPHA);
+            ReleaseDC(nullptr, screen);
+            if (!visible) {
+                ShowWindow(window, SW_SHOWNOACTIVATE);
+                SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                visible = true;
+            }
+        }
+
+        bool canUsePbo() {
+            return UiGL::GenBuffers != nullptr && UiGL::DeleteBuffers != nullptr && UiGL::BindBuffer != nullptr &&
+                    UiGL::BufferData != nullptr && UiGL::MapBuffer != nullptr && UiGL::UnmapBuffer != nullptr;
+        }
+
+        void flushPendingPbo(int currentW, int currentH) {
+            if (!pboPending) {
+                return;
+            }
+            pboPending = false;
+            if (!canUsePbo() || pboIds[pboPendingSlot] == 0 || pboPendingW != currentW || pboPendingH != currentH ||
+                surfaceW != currentW || surfaceH != currentH || bits == nullptr) {
+                return;
+            }
+            size_t bytes = (size_t) pboPendingW * (size_t) pboPendingH * 4;
+            GLint prevPack = 0;
+            UiGL::GetIntegerv(UGL_PIXEL_PACK_BUFFER_BINDING, &prevPack);
+            UiGL::BindBuffer(UGL_PIXEL_PACK_BUFFER, pboIds[pboPendingSlot]);
+            void* mapped = UiGL::MapBuffer(UGL_PIXEL_PACK_BUFFER, UGL_READ_ONLY);
+            if (mapped != nullptr) {
+                std::memcpy(bits, mapped, bytes);
+                UiGL::UnmapBuffer(UGL_PIXEL_PACK_BUFFER);
+                UiGL::BindBuffer(UGL_PIXEL_PACK_BUFFER, (GLuint) prevPack);
+                uploadLayeredSurface(dragging ? windowX : pboPendingX, dragging ? windowY : pboPendingY,
+                                     pboPendingW, pboPendingH);
+                lastPresentedW = pboPendingW;
+                lastPresentedH = pboPendingH;
+            } else {
+                UiGL::BindBuffer(UGL_PIXEL_PACK_BUFFER, (GLuint) prevPack);
+            }
+        }
+
+        bool presentGpu(int w, int h, bool withChrome) {
+            if (!ensureGpuCompositor()) {
+                return false;
+            }
+            int halfW = (w + 1) / 2;
+            int halfH = (h + 1) / 2;
+
+            GLint prevDrawFbo = 0;
+            GLint prevReadFbo = 0;
+            GLint prevViewport[4] = {0, 0, 0, 0};
+            GLint prevProg = 0;
+            GLint prevVao = 0;
+            GLint prevActiveTex = 0;
+            GLint prevPack = 0;
+            GLboolean prevScissor = UiGL::IsEnabled(SCISSOR_TEST);
+            GLboolean prevBlend = UiGL::IsEnabled(UGL_BLEND);
+            UiGL::GetIntegerv(UGL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFbo);
+            UiGL::GetIntegerv(UGL_READ_FRAMEBUFFER_BINDING, &prevReadFbo);
+            UiGL::GetIntegerv(UGL_VIEWPORT, prevViewport);
+            UiGL::GetIntegerv(UGL_CURRENT_PROGRAM, &prevProg);
+            UiGL::GetIntegerv(UGL_VERTEX_ARRAY_BINDING, &prevVao);
+            UiGL::GetIntegerv(UGL_ACTIVE_TEXTURE, &prevActiveTex);
+            if (canUsePbo()) {
+                UiGL::GetIntegerv(UGL_PIXEL_PACK_BUFFER_BINDING, &prevPack);
+            }
+
+            auto restoreGl = [&]() {
+                if (canUsePbo()) {
+                    UiGL::BindBuffer(UGL_PIXEL_PACK_BUFFER, (GLuint) prevPack);
+                }
+                for (int unit = 0; unit < 6; unit++) {
+                    UiGL::ActiveTexture(UGL_TEXTURE0 + unit);
+                    UiGL::BindTexture(UGL_TEXTURE_2D, 0);
+                }
+                UiGL::ActiveTexture((GLenum) prevActiveTex);
+                UiGL::UseProgram((GLuint) prevProg);
+                UiGL::BindVertexArray((GLuint) prevVao);
+                UiGL::BindFramebuffer(UGL_DRAW_FRAMEBUFFER, (GLuint) prevDrawFbo);
+                UiGL::BindFramebuffer(UGL_READ_FRAMEBUFFER, (GLuint) prevReadFbo);
+                UiGL::Viewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
+                if (prevScissor) {
+                    UiGL::Enable(SCISSOR_TEST);
+                } else {
+                    UiGL::Disable(SCISSOR_TEST);
+                }
+                if (prevBlend) {
+                    UiGL::Enable(UGL_BLEND);
+                } else {
+                    UiGL::Disable(UGL_BLEND);
+                }
+            };
+
+            bool ok = ensureRenderTarget(gpuShadowTarget, w, h, UGL_RGBA8, UGL_UNSIGNED_BYTE, UGL_NEAREST) &&
+                    ensureRenderTarget(gpuContentTarget, w, h, UGL_RGBA8, UGL_UNSIGNED_BYTE, UGL_NEAREST) &&
+                    ensureRenderTarget(gpuHalfTempTarget, halfW, halfH, UGL_RGBA16F, UGL_FLOAT, UGL_LINEAR) &&
+                    ensureRenderTarget(gpuBloomTarget, halfW, halfH, UGL_RGBA16F, UGL_FLOAT, UGL_LINEAR) &&
+                    ensureRenderTarget(gpuFinalTarget, w, h, UGL_RGBA8, UGL_UNSIGNED_BYTE, UGL_NEAREST);
+            if (ok && withChrome) {
+                ok = ensureRenderTarget(gpuChromeTarget, w, h, UGL_RGBA8, UGL_UNSIGNED_BYTE, UGL_NEAREST) &&
+                        ensureRenderTarget(gpuChromeShadowTarget, w, h, UGL_RGBA8, UGL_UNSIGNED_BYTE, UGL_NEAREST) &&
+                        ensureRenderTarget(gpuChromeBloomTarget, halfW, halfH, UGL_RGBA16F, UGL_FLOAT, UGL_LINEAR);
+            }
+            if (!ok) {
+                restoreGl();
+                return false;
+            }
+
+            renderListToTarget(shadowList, gpuShadowTarget, w, h);
+            renderListToTarget(contentList, gpuContentTarget, w, h);
+            if (withChrome) {
+                renderListToTarget(chromeList, gpuChromeTarget, w, h);
+                renderListToTarget(chromeShadowList, gpuChromeShadowTarget, w, h);
+            }
+
+            UiGL::Disable(SCISSOR_TEST);
+            UiGL::Disable(UGL_BLEND);
+            UiGL::Disable(UGL_CULL_FACE);
+            UiGL::Disable(UGL_DEPTH_TEST);
+            UiGL::Disable(UGL_STENCIL_TEST);
+            UiGL::BindVertexArray(gpuQuadVao);
+
+            auto buildBloom = [&](const RenderTarget& srcShadow, const RenderTarget& dstBloom, float halfSigma) {
+                UiGL::BindFramebuffer(UGL_FRAMEBUFFER, dstBloom.fbo);
+                UiGL::Viewport(0, 0, halfW, halfH);
+                UiGL::UseProgram(gpuDownProgram);
+                UiGL::ActiveTexture(UGL_TEXTURE0);
+                UiGL::BindTexture(UGL_TEXTURE_2D, srcShadow.tex);
+                UiGL::Uniform1i(locDownSrc, 0);
+                UiGL::Uniform2f(locDownFullSize, (float) w, (float) h);
+                UiGL::DrawArrays(UGL_TRIANGLES, 0, 6);
+
+                UiGL::BindFramebuffer(UGL_FRAMEBUFFER, gpuHalfTempTarget.fbo);
+                UiGL::UseProgram(gpuBlurProgram);
+                UiGL::BindTexture(UGL_TEXTURE_2D, dstBloom.tex);
+                UiGL::Uniform1i(locBlurSrc, 0);
+                UiGL::Uniform2f(locBlurSize, (float) halfW, (float) halfH);
+                UiGL::Uniform2f(locBlurAxis, 1.0f, 0.0f);
+                UiGL::Uniform1f(locBlurSigma, halfSigma);
+                UiGL::DrawArrays(UGL_TRIANGLES, 0, 6);
+
+                UiGL::BindFramebuffer(UGL_FRAMEBUFFER, dstBloom.fbo);
+                UiGL::BindTexture(UGL_TEXTURE_2D, gpuHalfTempTarget.tex);
+                UiGL::Uniform2f(locBlurAxis, 0.0f, 1.0f);
+                UiGL::DrawArrays(UGL_TRIANGLES, 0, 6);
+            };
+
+            float unit = baseSize() / SHADOW_BASE * activeScale;
+            float sigma = WIDE_SIGMA * unit;
+            float drop = WIDE_DROP * unit;
+            buildBloom(gpuShadowTarget, gpuBloomTarget, sigma * 0.5f);
+            if (withChrome) {
+                buildBloom(gpuChromeShadowTarget, gpuChromeBloomTarget, WIDE_SIGMA * activeScale * 0.6f * 0.5f);
+            }
+
+            UiGL::BindFramebuffer(UGL_FRAMEBUFFER, gpuFinalTarget.fbo);
+            UiGL::Viewport(0, 0, w, h);
+            UiGL::UseProgram(gpuCompProgram);
+            UiGL::ActiveTexture(UGL_TEXTURE0);
+            UiGL::BindTexture(UGL_TEXTURE_2D, gpuContentTarget.tex);
+            UiGL::Uniform1i(locCompContent, 0);
+            UiGL::ActiveTexture(UGL_TEXTURE1);
+            UiGL::BindTexture(UGL_TEXTURE_2D, gpuShadowTarget.tex);
+            UiGL::Uniform1i(locCompShadow, 1);
+            UiGL::ActiveTexture(UGL_TEXTURE2);
+            UiGL::BindTexture(UGL_TEXTURE_2D, gpuBloomTarget.tex);
+            UiGL::Uniform1i(locCompBloom, 2);
+            UiGL::ActiveTexture(UGL_TEXTURE3);
+            UiGL::BindTexture(UGL_TEXTURE_2D, withChrome ? gpuChromeTarget.tex : gpuContentTarget.tex);
+            UiGL::Uniform1i(locCompChrome, 3);
+            UiGL::ActiveTexture(UGL_TEXTURE4);
+            UiGL::BindTexture(UGL_TEXTURE_2D, withChrome ? gpuChromeShadowTarget.tex : gpuShadowTarget.tex);
+            UiGL::Uniform1i(locCompChromeShadow, 4);
+            UiGL::ActiveTexture(UGL_TEXTURE5);
+            UiGL::BindTexture(UGL_TEXTURE_2D, withChrome ? gpuChromeBloomTarget.tex : gpuBloomTarget.tex);
+            UiGL::Uniform1i(locCompChromeBloom, 5);
+            UiGL::Uniform2f(locCompSize, (float) w, (float) h);
+            UiGL::Uniform2f(locCompHalfSize, (float) halfW, (float) halfH);
+            UiGL::Uniform2f(locCompDrop, drop, activeScale);
+            UiGL::Uniform1f(locCompActiveScale, activeScale);
+            UiGL::Uniform2f(locCompMask, maskCenter, maskCore);
+            UiGL::Uniform3f(locCompRegion, regionTop, regionBottom, regionMargin);
+            UiGL::Uniform1i(locCompWithChrome, withChrome ? 1 : 0);
+            UiGL::DrawArrays(UGL_TRIANGLES, 0, 6);
+
+            size_t bytes = (size_t) w * (size_t) h * 4;
+            UiGL::PixelStorei(UGL_PACK_ALIGNMENT, 4);
+            bool asyncRead = canUsePbo() && visible && lastPresentedW == w && lastPresentedH == h;
+            if (asyncRead) {
+                if (pboIds[0] == 0) {
+                    UiGL::GenBuffers(2, pboIds);
+                }
+                if (pboCapacity != bytes) {
+                    for (int i = 0; i < 2; i++) {
+                        UiGL::BindBuffer(UGL_PIXEL_PACK_BUFFER, pboIds[i]);
+                        UiGL::BufferData(UGL_PIXEL_PACK_BUFFER, (GLsizeiptr) bytes, nullptr, UGL_STREAM_READ);
+                    }
+                    pboCapacity = bytes;
+                }
+                int slot = pboSlot;
+                pboSlot = 1 - pboSlot;
+                UiGL::BindBuffer(UGL_PIXEL_PACK_BUFFER, pboIds[slot]);
+                UiGL::BufferData(UGL_PIXEL_PACK_BUFFER, (GLsizeiptr) bytes, nullptr, UGL_STREAM_READ);
+                UiGL::ReadPixels(0, 0, w, h, BGRA, UGL_UNSIGNED_BYTE, nullptr);
+                pboPending = true;
+                pboPendingSlot = slot;
+                pboPendingW = w;
+                pboPendingH = h;
+                pboPendingX = windowX;
+                pboPendingY = windowY;
+                restoreGl();
+                return true;
+            }
+
+            if (canUsePbo()) {
+                UiGL::BindBuffer(UGL_PIXEL_PACK_BUFFER, 0);
+            }
+            UiGL::ReadPixels(0, 0, w, h, BGRA, UGL_UNSIGNED_BYTE, bits);
+            restoreGl();
+            uploadLayeredSurface(windowX, windowY, w, h);
+            lastPresentedW = w;
+            lastPresentedH = h;
+            return true;
         }
 
         bool renderPass(ImDrawList* list, int w, int h, std::vector<unsigned char>& out) {
@@ -2301,7 +3006,29 @@ namespace DesktopLyrics {
         }
 
         void present(int w, int h) {
+            flushPendingPbo(w, h);
             bool withChrome = chromeShown();
+            bool atlasDirty = false;
+            uint64_t frameHash = computeFrameHash(w, h, withChrome, atlasDirty);
+            RECT placedRect = {0, 0, 0, 0};
+            GetWindowRect(window, &placedRect);
+            bool sameSize = placedRect.right - placedRect.left == w && placedRect.bottom - placedRect.top == h;
+            bool still = sameSize && placedRect.left == windowX && placedRect.top == windowY;
+            if (!atlasDirty && visible && frameHash == lastPresentHash && lastPresentedW == w && lastPresentedH == h) {
+                if (!still) {
+                    if (sameSize) {
+                        SetWindowPos(window, nullptr, windowX, windowY, 0, 0,
+                                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    } else {
+                        uploadLayeredSurface(windowX, windowY, w, h);
+                    }
+                }
+                return;
+            }
+            if (presentGpu(w, h, withChrome)) {
+                lastPresentHash = frameHash;
+                return;
+            }
             renderPass(shadowList, w, h, shadowPixels);
             renderPass(contentList, w, h, pixels);
             if (withChrome) {
@@ -2311,10 +3038,6 @@ namespace DesktopLyrics {
                 chromePixels.assign((size_t) w * (size_t) h * 4, 0);
                 chromeShadowPixels.assign((size_t) w * (size_t) h * 4, 0);
             }
-            RECT placedRect = {0, 0, 0, 0};
-            GetWindowRect(window, &placedRect);
-            bool still = placedRect.left == windowX && placedRect.top == windowY &&
-                    placedRect.right - placedRect.left == w && placedRect.bottom - placedRect.top == h;
             size_t bytes = (size_t) w * (size_t) h * 4;
             if (lastFrame.size() != bytes * 4) {
                 lastFrame.clear();
@@ -2327,21 +3050,14 @@ namespace DesktopLyrics {
             same = same && mask == lastMask;
             lastMask = mask;
             if (same && still && visible) {
+                lastPresentHash = frameHash;
                 return;
             }
             compose(w, h, withChrome);
-            POINT position = {windowX, windowY};
-            SIZE size = {w, h};
-            POINT source = {0, 0};
-            BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-            HDC screen = GetDC(nullptr);
-            UpdateLayeredWindow(window, screen, &position, &size, memory, &source, 0, &blend, ULW_ALPHA);
-            ReleaseDC(nullptr, screen);
-            if (!visible) {
-                ShowWindow(window, SW_SHOWNOACTIVATE);
-                SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                visible = true;
-            }
+            uploadLayeredSurface(windowX, windowY, w, h);
+            lastPresentHash = frameHash;
+            lastPresentedW = w;
+            lastPresentedH = h;
         }
 
         enum Layer { LAYER_SHADOW, LAYER_TEXT, LAYER_CHROME, LAYER_CHROME_SHADOW };
@@ -2396,6 +3112,9 @@ namespace DesktopLyrics {
     bool busy() {
         if (!enabled() || window == nullptr) {
             return false;
+        }
+        if (pboPending) {
+            return true;
         }
         if (covered && shown <= 0.0f) {
             return false;
@@ -2547,6 +3266,35 @@ namespace DesktopLyrics {
             UiGL::DeleteTextures(1, &texture);
             texture = 0;
         }
+        gpuShadowTarget.release();
+        gpuContentTarget.release();
+        gpuChromeTarget.release();
+        gpuChromeShadowTarget.release();
+        gpuHalfTempTarget.release();
+        gpuBloomTarget.release();
+        gpuChromeBloomTarget.release();
+        gpuFinalTarget.release();
+        if (pboIds[0] != 0 && UiGL::DeleteBuffers != nullptr) {
+            UiGL::DeleteBuffers(2, pboIds);
+            pboIds[0] = pboIds[1] = 0;
+        }
+        pboCapacity = 0;
+        pboPending = false;
+        if (gpuDownProgram != 0) {
+            UiGL::DeleteProgram(gpuDownProgram);
+            gpuDownProgram = 0;
+        }
+        if (gpuBlurProgram != 0) {
+            UiGL::DeleteProgram(gpuBlurProgram);
+            gpuBlurProgram = 0;
+        }
+        if (gpuCompProgram != 0) {
+            UiGL::DeleteProgram(gpuCompProgram);
+            gpuCompProgram = 0;
+        }
+        gpuQuadVao = 0;
+        gpuShaderTried = false;
+        gpuShaderReady = false;
         if (shadowList != nullptr) {
             IM_DELETE(shadowList);
             shadowList = nullptr;

@@ -15,7 +15,6 @@
 #include "ui/imgui/panel/UiRender.h"
 #include "ui/imgui/panel/UiSelection.h"
 #include "ui/imgui/panel/UiSound.h"
-#include "ui/imgui/panel/UiSpring.h"
 #include "ui/imgui/panel/UiState.h"
 #include "ui/imgui/panel/UiTheme.h"
 #include "ui/imgui/panel/UiWidgets.h"
@@ -66,7 +65,6 @@ namespace Page {
         struct ScrollState {
             float target = 0.0f;
             float shown = 0.0f;
-            UiSpring::State spring{};
         };
 
         std::unordered_map<std::string, ScrollState> scrolls;
@@ -588,10 +586,10 @@ namespace Page {
         }
         maxScroll = std::max(0.0f, contentHeight - (bottom - top));
         if (NewUi::hit(left - 16.0f, top, width + 32.0f, bottom - top) && NewUi::wheel() != 0.0f && !occluded()) {
-            state.target -= NewUi::wheel() * ROW_H * 1.85f;
+            state.target -= NewUi::wheel() * ROW_H * 2.75f;
         }
         state.target = UiRender::snapLayout(UiRender::clamp(state.target, 0.0f, maxScroll));
-        state.shown = UiRender::scrollSpring(state.spring, state.shown, state.target, maxScroll, 0.20f);
+        state.shown = UiRender::clamp(UiRender::scrollApproach(state.shown, state.target, 20.0f), 0.0f, maxScroll);
         offset = top - UiRender::snapLayout(top - state.shown);
     }
 
@@ -611,7 +609,6 @@ namespace Page {
         ScrollState& state = scrolls[key];
         state.target = target;
         state.shown = target;
-        state.spring.snap(target);
         touched.insert(key);
     }
 
@@ -633,7 +630,6 @@ namespace Page {
             ScrollState& state = scrolls[key];
             state.target = target;
             state.shown = target;
-            state.spring.snap(target);
             touched.insert(key);
         }
     }
@@ -685,7 +681,6 @@ namespace Page {
         if (dragged != state.target) {
             state.target = dragged;
             state.shown = dragged;
-            state.spring.snap(dragged);
         }
     }
 }

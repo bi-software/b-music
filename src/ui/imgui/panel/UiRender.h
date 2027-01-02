@@ -6,8 +6,6 @@
 
 struct ImDrawList;
 
-namespace UiSpring { struct State; }
-
 namespace UiRender {
 
     extern float alphaMul;
@@ -123,7 +121,6 @@ namespace UiRender {
     float approach01(float current, float target, float speed);
     float approach(float current, float target, float speed);
     float scrollApproach(float current, float target, float speed);
-    float scrollSpring(UiSpring::State& spring, float current, float target, float maxScroll, float response = 0.20f);
     float snapLayout(float value);
     void triangle(float cx, float cy, float size, float angle, uint32_t rgba);
     void scissor(float x, float y, float w, float h);

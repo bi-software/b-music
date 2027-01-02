@@ -51,7 +51,12 @@ namespace UiGL {
     void(UGL_APIENTRY* BlendFuncSeparate)(GLenum, GLenum, GLenum, GLenum) = nullptr;
     void(UGL_APIENTRY* BlendEquation)(GLenum) = nullptr;
     void(UGL_APIENTRY* BlendColor)(GLfloat, GLfloat, GLfloat, GLfloat) = nullptr;
+    void(UGL_APIENTRY* GenBuffers)(GLsizei, GLuint*) = nullptr;
+    void(UGL_APIENTRY* DeleteBuffers)(GLsizei, const GLuint*) = nullptr;
     void(UGL_APIENTRY* BindBuffer)(GLenum, GLuint) = nullptr;
+    void(UGL_APIENTRY* BufferData)(GLenum, GLsizeiptr, const void*, GLenum) = nullptr;
+    void*(UGL_APIENTRY* MapBuffer)(GLenum, GLenum) = nullptr;
+    GLboolean(UGL_APIENTRY* UnmapBuffer)(GLenum) = nullptr;
 
     void(UGL_APIENTRY* GenTextures)(GLsizei, GLuint*) = nullptr;
     void(UGL_APIENTRY* DeleteTextures)(GLsizei, const GLuint*) = nullptr;
@@ -168,7 +173,12 @@ namespace UiGL {
         ok &= bind(BlendFuncSeparate, fn, "glBlendFuncSeparate");
         ok &= bind(BlendEquation, fn, "glBlendEquation");
         ok &= bind(BlendColor, fn, "glBlendColor");
+        bind(GenBuffers, fn, "glGenBuffers");
+        bind(DeleteBuffers, fn, "glDeleteBuffers");
         ok &= bind(BindBuffer, fn, "glBindBuffer");
+        bind(BufferData, fn, "glBufferData");
+        bind(MapBuffer, fn, "glMapBuffer");
+        bind(UnmapBuffer, fn, "glUnmapBuffer");
         ok &= bind(GenTextures, fn, "glGenTextures");
         ok &= bind(DeleteTextures, fn, "glDeleteTextures");
         ok &= bind(BindTexture, fn, "glBindTexture");

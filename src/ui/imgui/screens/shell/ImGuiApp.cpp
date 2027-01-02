@@ -1085,10 +1085,14 @@ namespace ImGuiApp {
             nextMain = started +
                     std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                                std::chrono::duration<double, std::milli>(mainGap));
-            if (full || needsLyricsFrame()) {
+            if (full) {
                 bool resetDeadline = wasIdle;
                 wasIdle = false;
                 paceSwap(started, beforeSwap, swappedAt, nextDeadline, resetDeadline, frameMs);
+            } else if (needsLyricsFrame()) {
+                wasIdle = true;
+                nextDeadline = swappedAt;
+                holdUntil(started, frameMs);
             } else {
                 wasIdle = true;
                 double leadMs = themeMs > frameMs * 1.25 ? std::max(frameMs, themeMs - frameMs * 0.5) : themeMs;

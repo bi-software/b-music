@@ -49,6 +49,7 @@ typedef unsigned long long GLuint64;
 #define UGL_TEXTURE_2D 0x0DE1
 #define UGL_TEXTURE0 0x84C0
 #define UGL_TEXTURE1 0x84C1
+#define UGL_TEXTURE2 0x84C2
 #define UGL_TEXTURE3 0x84C3
 #define UGL_TEXTURE4 0x84C4
 #define UGL_TEXTURE5 0x84C5
@@ -70,6 +71,7 @@ typedef unsigned long long GLuint64;
 #define UGL_LINEAR_MIPMAP_LINEAR 0x2703
 #define UGL_RGBA 0x1908
 #define UGL_RGBA8 0x8058
+#define UGL_RGBA16F 0x881A
 #define UGL_RGBA32F 0x8814
 #define UGL_UNSIGNED_BYTE 0x1401
 #define UGL_FLOAT 0x1406
@@ -89,7 +91,11 @@ typedef unsigned long long GLuint64;
 #define UGL_VERTEX_ARRAY_BINDING 0x85B5
 #define UGL_TEXTURE_BINDING_2D 0x8069
 #define UGL_ACTIVE_TEXTURE 0x84E0
+#define UGL_PIXEL_PACK_BUFFER 0x88EB
 #define UGL_PIXEL_UNPACK_BUFFER 0x88EC
+#define UGL_PIXEL_PACK_BUFFER_BINDING 0x88ED
+#define UGL_STREAM_READ 0x88E1
+#define UGL_READ_ONLY 0x88B8
 #define UGL_UNPACK_ROW_LENGTH 0x0CF2
 #define UGL_UNPACK_SKIP_PIXELS 0x0CF4
 #define UGL_UNPACK_SKIP_ROWS 0x0CF3
@@ -157,7 +163,12 @@ namespace UiGL {
                                                  GLenum dfactorAlpha);
     extern void(UGL_APIENTRY* BlendEquation)(GLenum mode);
     extern void(UGL_APIENTRY* BlendColor)(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha);
+    extern void(UGL_APIENTRY* GenBuffers)(GLsizei n, GLuint* buffers);
+    extern void(UGL_APIENTRY* DeleteBuffers)(GLsizei n, const GLuint* buffers);
     extern void(UGL_APIENTRY* BindBuffer)(GLenum target, GLuint buffer);
+    extern void(UGL_APIENTRY* BufferData)(GLenum target, GLsizeiptr size, const void* data, GLenum usage);
+    extern void*(UGL_APIENTRY* MapBuffer)(GLenum target, GLenum access);
+    extern GLboolean(UGL_APIENTRY* UnmapBuffer)(GLenum target);
 
     extern void(UGL_APIENTRY* GenTextures)(GLsizei n, GLuint* textures);
     extern void(UGL_APIENTRY* DeleteTextures)(GLsizei n, const GLuint* textures);
