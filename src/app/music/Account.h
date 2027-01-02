@@ -32,6 +32,7 @@ namespace Account {
     void openWeb(const std::string& path);
     void updateProfile(const std::string& nickname, const std::string& avatar);
     void start();
+    void poll();
     void stop();
     void signIn(const b_music_base_ncm::LoginProfile& login, bool imported);
     void signOut();

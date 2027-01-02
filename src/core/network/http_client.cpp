@@ -973,9 +973,6 @@ HttpClient::execute_api_request(const ApiRequestOptions &options,
     obj["https"] = "true";
     obj["header"] =
         build_client_header_json(cfg, *cookie_jar_, options.url, anti_cheat);
-    if (!options.os.empty()) {
-      obj["header"]["os"] = options.os;
-    }
 
     headers.emplace_back("Origin", "orpheus://orpheus");
     headers.emplace_back(
@@ -1039,45 +1036,9 @@ HttpClient::execute_api_request(const ApiRequestOptions &options,
     headers.push_back(kv);
   }
 
-  bool jar_cookies = true;
-  if (!options.os.empty() && cookie_jar_) {
-    std::string cookie;
-    bool replaced = false;
-    bool appver_replaced = false;
-    const std::string stored = cookie_jar_->request_cookie_header(options.url);
-    std::size_t start = 0;
-    while (start <= stored.size()) {
-      std::size_t end = stored.find("; ", start);
-      std::string part = stored.substr(
-          start, end == std::string::npos ? std::string::npos : end - start);
-      if (part.starts_with("os=")) {
-        part = "os=" + options.os;
-        replaced = true;
-      } else if (part.starts_with("appver=") && !app_ver.empty()) {
-        part = "appver=" + app_ver;
-        appver_replaced = true;
-      }
-      if (!part.empty()) {
-        cookie += cookie.empty() ? part : "; " + part;
-      }
-      if (end == std::string::npos) {
-        break;
-      }
-      start = end + 2;
-    }
-    if (!replaced) {
-      cookie += cookie.empty() ? "os=" + options.os : "; os=" + options.os;
-    }
-    if (!appver_replaced && !app_ver.empty()) {
-      cookie += cookie.empty() ? "appver=" + app_ver : "; appver=" + app_ver;
-    }
-    headers.emplace_back("Cookie", cookie);
-    jar_cookies = false;
-  }
-
   BMN_TRY_ASSIGN(auto resp,
                  raw_request(options.method, options.url, body_data, headers,
-                             jar_cookies, options.connect_timeout_ms,
+                             true, options.connect_timeout_ms,
                              options.read_timeout_ms));
 
   if (options.crypto == EncryptionMode::Xeapi) {

@@ -273,6 +273,87 @@ zlib_compress(std::span<const std::uint8_t> data) {
 }
 
 Result<std::vector<std::uint8_t>>
+zip_single_file(std::string_view filename, std::span<const std::uint8_t> data) {
+  if (filename.empty() || filename.size() > 0xffffU) {
+    return make_error(Errc::InvalidArgument, "Invalid zip entry filename");
+  }
+  BMN_TRY_ASSIGN(const auto compressed, deflate_bytes(data, -15));
+
+  uLong running_crc = crc32(0L, Z_NULL, 0);
+  if (!data.empty()) {
+    running_crc =
+        crc32(running_crc, reinterpret_cast<const Bytef *>(data.data()),
+              static_cast<uInt>(data.size()));
+  }
+  const auto crc = static_cast<std::uint32_t>(running_crc);
+  const auto comp_size = static_cast<std::uint32_t>(compressed.size());
+  const auto uncomp_size = static_cast<std::uint32_t>(data.size());
+  const auto name_len = static_cast<std::uint16_t>(filename.size());
+  constexpr std::uint16_t kDosTime = 0x0000U;
+  constexpr std::uint16_t kDosDate = 0x0021U;
+
+  std::vector<std::uint8_t> out;
+  out.reserve(30 + filename.size() + compressed.size() + 46 + filename.size() +
+              22);
+
+  const auto put16 = [&out](std::uint16_t v) {
+    out.push_back(static_cast<std::uint8_t>(v & 0xffU));
+    out.push_back(static_cast<std::uint8_t>((v >> 8) & 0xffU));
+  };
+  const auto put32 = [&out](std::uint32_t v) {
+    out.push_back(static_cast<std::uint8_t>(v & 0xffU));
+    out.push_back(static_cast<std::uint8_t>((v >> 8) & 0xffU));
+    out.push_back(static_cast<std::uint8_t>((v >> 16) & 0xffU));
+    out.push_back(static_cast<std::uint8_t>((v >> 24) & 0xffU));
+  };
+
+  put32(0x04034b50U);
+  put16(20);
+  put16(0);
+  put16(8);
+  put16(kDosTime);
+  put16(kDosDate);
+  put32(crc);
+  put32(comp_size);
+  put32(uncomp_size);
+  put16(name_len);
+  put16(0);
+  out.insert(out.end(), filename.begin(), filename.end());
+  out.insert(out.end(), compressed.begin(), compressed.end());
+
+  const auto cd_offset = static_cast<std::uint32_t>(out.size());
+  put32(0x02014b50U);
+  put16(20);
+  put16(20);
+  put16(0);
+  put16(8);
+  put16(kDosTime);
+  put16(kDosDate);
+  put32(crc);
+  put32(comp_size);
+  put32(uncomp_size);
+  put16(name_len);
+  put16(0);
+  put16(0);
+  put16(0);
+  put16(0);
+  put32(0);
+  put32(0);
+  out.insert(out.end(), filename.begin(), filename.end());
+  const auto cd_size = static_cast<std::uint32_t>(out.size()) - cd_offset;
+
+  put32(0x06054b50U);
+  put16(0);
+  put16(0);
+  put16(1);
+  put16(1);
+  put32(cd_size);
+  put32(cd_offset);
+  put16(0);
+  return out;
+}
+
+Result<std::vector<std::uint8_t>>
 gzip_decompress(std::span<const std::uint8_t> data) {
   if (data.empty()) {
     return std::vector<std::uint8_t>{};

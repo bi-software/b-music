@@ -816,5 +816,314 @@ std::string watchman_generate_token(std::string_view otp,
   return wm_xor_cipher_la(json_str);
 }
 
+namespace {
+
+constexpr std::uint32_t chacha_rotl32(std::uint32_t v, int n) noexcept {
+  return (v << n) | (v >> (32 - n));
+}
+
+constexpr std::uint32_t chacha_load_le32(const std::uint8_t *p) noexcept {
+  return static_cast<std::uint32_t>(p[0]) |
+         (static_cast<std::uint32_t>(p[1]) << 8) |
+         (static_cast<std::uint32_t>(p[2]) << 16) |
+         (static_cast<std::uint32_t>(p[3]) << 24);
+}
+
+constexpr void chacha_store_le32(std::uint8_t *p, std::uint32_t v) noexcept {
+  p[0] = static_cast<std::uint8_t>(v & 0xffU);
+  p[1] = static_cast<std::uint8_t>((v >> 8) & 0xffU);
+  p[2] = static_cast<std::uint8_t>((v >> 16) & 0xffU);
+  p[3] = static_cast<std::uint8_t>((v >> 24) & 0xffU);
+}
+
+constexpr void chacha_qr(std::uint32_t &a, std::uint32_t &b, std::uint32_t &c,
+                         std::uint32_t &d) noexcept {
+  a += b;
+  d = chacha_rotl32(d ^ a, 16);
+  c += d;
+  b = chacha_rotl32(b ^ c, 12);
+  a += b;
+  d = chacha_rotl32(d ^ a, 8);
+  c += d;
+  b = chacha_rotl32(b ^ c, 7);
+}
+
+std::vector<std::uint8_t>
+chacha20_crypt(std::span<const std::uint8_t, 32> key,
+               std::span<const std::uint8_t, 12> nonce, std::uint32_t counter,
+               std::span<const std::uint8_t> input) {
+  std::array<std::uint32_t, 16> base = {0x61707865U,
+                                        0x3320646eU,
+                                        0x79622d32U,
+                                        0x6b206574U,
+                                        chacha_load_le32(key.data() + 0),
+                                        chacha_load_le32(key.data() + 4),
+                                        chacha_load_le32(key.data() + 8),
+                                        chacha_load_le32(key.data() + 12),
+                                        chacha_load_le32(key.data() + 16),
+                                        chacha_load_le32(key.data() + 20),
+                                        chacha_load_le32(key.data() + 24),
+                                        chacha_load_le32(key.data() + 28),
+                                        counter,
+                                        chacha_load_le32(nonce.data() + 0),
+                                        chacha_load_le32(nonce.data() + 4),
+                                        chacha_load_le32(nonce.data() + 8)};
+
+  std::vector<std::uint8_t> out(input.size());
+  std::array<std::uint8_t, 64> block{};
+  std::size_t offset = 0;
+  while (offset < input.size()) {
+    auto x = base;
+    for (int i = 0; i < 10; ++i) {
+      chacha_qr(x[0], x[4], x[8], x[12]);
+      chacha_qr(x[1], x[5], x[9], x[13]);
+      chacha_qr(x[2], x[6], x[10], x[14]);
+      chacha_qr(x[3], x[7], x[11], x[15]);
+      chacha_qr(x[0], x[5], x[10], x[15]);
+      chacha_qr(x[1], x[6], x[11], x[12]);
+      chacha_qr(x[2], x[7], x[8], x[13]);
+      chacha_qr(x[3], x[4], x[9], x[14]);
+    }
+    for (std::size_t i = 0; i < 16; ++i) {
+      chacha_store_le32(block.data() + i * 4, x[i] + base[i]);
+    }
+    ++base[12];
+    const std::size_t chunk = std::min<std::size_t>(64, input.size() - offset);
+    for (std::size_t i = 0; i < chunk; ++i) {
+      out[offset + i] = static_cast<std::uint8_t>(input[offset + i] ^ block[i]);
+    }
+    offset += chunk;
+  }
+  return out;
+}
+
+using Uint256 = std::array<std::uint32_t, 8>;
+
+Uint256 uint256_from_be(std::span<const std::uint8_t, 32> be) noexcept {
+  Uint256 out{};
+  for (std::size_t i = 0; i < 8; ++i) {
+    const std::size_t pos = i * 4;
+    out[7 - i] = (static_cast<std::uint32_t>(be[pos]) << 24) |
+                 (static_cast<std::uint32_t>(be[pos + 1]) << 16) |
+                 (static_cast<std::uint32_t>(be[pos + 2]) << 8) |
+                 static_cast<std::uint32_t>(be[pos + 3]);
+  }
+  return out;
+}
+
+std::array<std::uint8_t, 32> uint256_to_be(const Uint256 &v) noexcept {
+  std::array<std::uint8_t, 32> out{};
+  for (std::size_t i = 0; i < 8; ++i) {
+    const std::uint32_t limb = v[7 - i];
+    const std::size_t pos = i * 4;
+    out[pos] = static_cast<std::uint8_t>((limb >> 24) & 0xffU);
+    out[pos + 1] = static_cast<std::uint8_t>((limb >> 16) & 0xffU);
+    out[pos + 2] = static_cast<std::uint8_t>((limb >> 8) & 0xffU);
+    out[pos + 3] = static_cast<std::uint8_t>(limb & 0xffU);
+  }
+  return out;
+}
+
+Uint256 mul_mod256(const Uint256 &a, const Uint256 &b,
+                   const Uint256 &mod_n) noexcept {
+  std::array<std::uint32_t, 16> prod{};
+  for (std::size_t i = 0; i < 8; ++i) {
+    std::uint64_t carry = 0;
+    for (std::size_t j = 0; j < 8; ++j) {
+      const std::uint64_t cur =
+          static_cast<std::uint64_t>(prod[i + j]) +
+          static_cast<std::uint64_t>(a[i]) * static_cast<std::uint64_t>(b[j]) +
+          carry;
+      prod[i + j] = static_cast<std::uint32_t>(cur);
+      carry = cur >> 32;
+    }
+    prod[i + 8] = static_cast<std::uint32_t>(carry);
+  }
+
+  std::array<std::uint32_t, 9> rem{};
+  for (int bit = 511; bit >= 0; --bit) {
+    std::uint32_t carry =
+        (prod[static_cast<std::size_t>(bit >> 5)] >> (bit & 31)) & 1U;
+    for (std::size_t i = 0; i < 9; ++i) {
+      const std::uint32_t next = rem[i] >> 31;
+      rem[i] = (rem[i] << 1) | carry;
+      carry = next;
+    }
+    bool ge = rem[8] != 0;
+    if (!ge) {
+      for (int i = 7; i >= 0; --i) {
+        const auto idx = static_cast<std::size_t>(i);
+        if (rem[idx] != mod_n[idx]) {
+          ge = rem[idx] > mod_n[idx];
+          break;
+        }
+        if (i == 0) {
+          ge = true;
+        }
+      }
+    }
+    if (ge) {
+      std::uint64_t borrow = 0;
+      for (std::size_t i = 0; i < 8; ++i) {
+        const std::uint64_t sub = static_cast<std::uint64_t>(mod_n[i]) + borrow;
+        if (rem[i] >= sub) {
+          rem[i] = static_cast<std::uint32_t>(rem[i] - sub);
+          borrow = 0;
+        } else {
+          rem[i] = static_cast<std::uint32_t>((1ULL << 32) + rem[i] - sub);
+          borrow = 1;
+        }
+      }
+      rem[8] = static_cast<std::uint32_t>(rem[8] - borrow);
+    }
+  }
+
+  Uint256 out{};
+  for (std::size_t i = 0; i < 8; ++i) {
+    out[i] = rem[i];
+  }
+  return out;
+}
+
+std::array<std::uint8_t, 32>
+dawn_rsa256_encrypt(std::span<const std::uint8_t, 32> plain_key) noexcept {
+  constexpr std::array<std::uint8_t, 32> kDawnModulusBe = {
+      0xfd, 0x90, 0xbd, 0x46, 0x6f, 0xf9, 0xbc, 0x8a, 0x3f, 0xec, 0x2f,
+      0xbc, 0xf2, 0x63, 0xb9, 0x0d, 0x5c, 0x56, 0x48, 0x79, 0xfa, 0x5d,
+      0x7a, 0xab, 0x89, 0xb3, 0x1c, 0x1d, 0x5c, 0xb4, 0x13, 0x9d};
+  const Uint256 mod_n = uint256_from_be(kDawnModulusBe);
+  const Uint256 m = uint256_from_be(plain_key);
+  Uint256 acc = m;
+  for (int i = 0; i < 16; ++i) {
+    acc = mul_mod256(acc, acc, mod_n);
+  }
+  acc = mul_mod256(acc, m, mod_n);
+  return uint256_to_be(acc);
+}
+
+std::vector<std::uint8_t> zstd_raw_frame(std::span<const std::uint8_t> plain) {
+  std::vector<std::uint8_t> out;
+  out.reserve(plain.size() + 16);
+  out.push_back(0x28U);
+  out.push_back(0xb5U);
+  out.push_back(0x2fU);
+  out.push_back(0xfdU);
+  out.push_back(0x00U);
+  out.push_back(0x58U);
+
+  if (plain.empty()) {
+    out.push_back(0x01U);
+    out.push_back(0x00U);
+    out.push_back(0x00U);
+    return out;
+  }
+
+  constexpr std::size_t kMaxBlock = 131072;
+  std::size_t pos = 0;
+  while (pos < plain.size()) {
+    const std::size_t chunk = std::min(kMaxBlock, plain.size() - pos);
+    const bool is_last = (pos + chunk == plain.size());
+    const std::uint32_t bh =
+        (static_cast<std::uint32_t>(chunk) << 3) | (is_last ? 1U : 0U);
+    out.push_back(static_cast<std::uint8_t>(bh & 0xffU));
+    out.push_back(static_cast<std::uint8_t>((bh >> 8) & 0xffU));
+    out.push_back(static_cast<std::uint8_t>((bh >> 16) & 0xffU));
+    out.insert(out.end(), plain.begin() + static_cast<std::ptrdiff_t>(pos),
+               plain.begin() + static_cast<std::ptrdiff_t>(pos + chunk));
+    pos += chunk;
+  }
+  return out;
+}
+
+}
+
+Result<std::vector<std::uint8_t>>
+ncbl_encode_dawn_log(std::string_view log_payload, std::string_view cookie_json,
+                     std::uint32_t seq) {
+  if (log_payload.empty()) {
+    return make_error(Errc::InvalidArgument, "Empty Dawn log payload");
+  }
+  if (cookie_json.size() > 65400U) {
+    return make_error(Errc::InvalidArgument, "Dawn cookie metadata too large");
+  }
+
+  const auto zstd_bytes = zstd_raw_frame(std::span<const std::uint8_t>(
+      reinterpret_cast<const std::uint8_t *>(log_payload.data()),
+      log_payload.size()));
+  if (zstd_bytes.size() > 0xffffU) {
+    return make_error(Errc::InvalidArgument, "Dawn compressed chunk too large");
+  }
+
+  const auto uuid_rnd = random_bytes(16);
+  std::array<std::uint8_t, 16> uuid{};
+  std::copy(uuid_rnd.begin(), uuid_rnd.end(), uuid.begin());
+  uuid[6] = static_cast<std::uint8_t>((uuid[6] & 0x0fU) | 0x40U);
+  uuid[8] = static_cast<std::uint8_t>((uuid[8] & 0x3fU) | 0x80U);
+
+  const auto key_rnd = random_bytes(32);
+  std::array<std::uint8_t, 32> plain_key{};
+  std::copy(key_rnd.begin(), key_rnd.end(), plain_key.begin());
+  plain_key[0] = std::min<std::uint8_t>(plain_key[0], 0xa2U);
+  if (plain_key[31] == 0U) {
+    plain_key[31] = 1U;
+  }
+
+  const auto enc_key = dawn_rsa256_encrypt(plain_key);
+  const std::span<const std::uint8_t, 12> nonce(uuid.data(), 12);
+  const std::uint32_t init_counter = chacha_load_le32(uuid.data() + 12) >> 2;
+
+  std::vector<std::uint8_t> cc_cipher;
+  if (!cookie_json.empty()) {
+    cc_cipher = chacha20_crypt(
+        enc_key, nonce, init_counter,
+        std::span<const std::uint8_t>(
+            reinterpret_cast<const std::uint8_t *>(cookie_json.data()),
+            cookie_json.size()));
+  }
+
+  const auto body_cipher =
+      chacha20_crypt(plain_key, nonce, init_counter, zstd_bytes);
+
+  const auto header_len = static_cast<std::uint16_t>(
+      cc_cipher.empty() ? 70U : (74U + cc_cipher.size()));
+  const auto body_len = static_cast<std::uint32_t>(6U + body_cipher.size());
+
+  std::vector<std::uint8_t> out;
+  out.reserve(header_len + body_len);
+  const auto put16 = [&out](std::uint16_t v) {
+    out.push_back(static_cast<std::uint8_t>(v & 0xffU));
+    out.push_back(static_cast<std::uint8_t>((v >> 8) & 0xffU));
+  };
+  const auto put32 = [&out](std::uint32_t v) {
+    out.push_back(static_cast<std::uint8_t>(v & 0xffU));
+    out.push_back(static_cast<std::uint8_t>((v >> 8) & 0xffU));
+    out.push_back(static_cast<std::uint8_t>((v >> 16) & 0xffU));
+    out.push_back(static_cast<std::uint8_t>((v >> 24) & 0xffU));
+  };
+
+  out.push_back('N');
+  out.push_back('C');
+  out.push_back('B');
+  out.push_back('L');
+  put32(3U);
+  put16(header_len);
+  out.insert(out.end(), uuid.begin(), uuid.end());
+  out.insert(out.end(), enc_key.begin(), enc_key.end());
+  put32(seq);
+  put32(seq);
+  put32(body_len);
+  if (!cc_cipher.empty()) {
+    out.push_back('C');
+    out.push_back('C');
+    put16(static_cast<std::uint16_t>(cc_cipher.size()));
+    out.insert(out.end(), cc_cipher.begin(), cc_cipher.end());
+  }
+
+  put16(static_cast<std::uint16_t>(body_cipher.size()));
+  put32(seq);
+  out.insert(out.end(), body_cipher.begin(), body_cipher.end());
+  return out;
+}
+
 }
 }

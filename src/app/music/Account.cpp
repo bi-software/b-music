@@ -37,6 +37,16 @@ namespace Account {
         QualityState quality;
         unsigned qualitySerial = 0;
 
+        struct AliveState {
+            std::int64_t userId = 0;
+            std::uint64_t session = 0;
+            std::int64_t day = 0;
+            bool busy = false;
+            Clock::time_point checkAt;
+        };
+
+        AliveState alive;
+
         std::string sessionKey(std::int64_t id) {
             return "Session." + std::to_string(id);
         }
@@ -105,6 +115,7 @@ namespace Account {
             Checkin::clear();
             ::Profile::clear();
             current = profileOf(login);
+            alive = {};
             refreshAt = {};
             refreshMembership();
             quality = {};
@@ -325,6 +336,39 @@ namespace Account {
                 });
     }
 
+    void poll() {
+        if (alive.busy || !signedIn() || restoring() || !MusicApi::ready() || Clock::now() < alive.checkAt) {
+            return;
+        }
+        alive.checkAt = Clock::now() + std::chrono::seconds(30);
+        const auto nowSec =
+                std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+                        .count();
+        const std::int64_t bjDay = (nowSec + 28800) / 86400;
+        const std::int64_t user = current.userId;
+        const std::uint64_t session = MusicApi::sessionId();
+        if (alive.userId == user && alive.session == session && alive.day == bjDay) {
+            return;
+        }
+        alive.busy = true;
+        MusicApi::request<bool>(
+                [](MusicApi::Client& client) { return client.report_app_alive(); },
+                [user, session, bjDay](MusicApi::Result<bool> result) {
+                    alive.busy = false;
+                    if (session != MusicApi::sessionId() || user != current.userId) {
+                        alive.checkAt = {};
+                        return;
+                    }
+                    if (result && *result) {
+                        alive.userId = user;
+                        alive.session = session;
+                        alive.day = bjDay;
+                    } else {
+                        alive.checkAt = Clock::now() + std::chrono::minutes(5);
+                    }
+                });
+    }
+
     void stop() {
         if (signedIn()) {
             MusicApi::saveSession();
@@ -357,6 +401,7 @@ namespace Account {
         persistAccounts();
         current = {};
         quality = {};
+        alive = {};
         Checkin::clear();
         ::Profile::clear();
         Library::clear();

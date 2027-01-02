@@ -404,6 +404,9 @@ public:
                               std::string_view message);
   Result<std::string> batch(std::string_view batch_json);
   Result<bool> post_client_log(std::string_view logs_json);
+  Result<bool> report_app_alive(bool force = false);
+  Result<bool> report_music_play_start(const MusicPlayReport &report);
+  Result<bool> report_music_play(const MusicPlayReport &report);
   Result<bool> notify_music_play_start(std::int64_t id,
                                        std::int64_t source_id = 0);
   Result<bool> notify_music_play_done(std::int64_t id, int played_sec,
@@ -421,6 +424,9 @@ private:
                                           std::string json_data,
                                           EncryptionMode preferred_mode,
                                           bool need_anti_cheat = false) const;
+  Result<bool> post_dawn_log(std::string_view action,
+                             std::string_view payload_json,
+                             std::int64_t timestamp_sec);
 
   std::shared_ptr<CookieJar> cookie_jar_;
   HttpClient http_;
@@ -428,6 +434,10 @@ private:
   std::atomic<EncryptionMode> default_crypto_{EncryptionMode::Xeapi};
   std::atomic<bool> encrypted_response_{true};
   std::atomic<std::int64_t> cached_user_id_{0};
+  std::atomic<std::int64_t> bi_log_seq_{1};
+  std::atomic<std::int64_t> bi_alive_day_{0};
+  std::atomic<std::uint32_t> dawn_log_seq_{1};
+  std::int64_t bi_log_session_id_{1};
 };
 
 }

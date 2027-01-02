@@ -13,6 +13,7 @@
 #include "app/music/LocalIndex.h"
 #include "app/music/LocalMusic.h"
 #include "app/music/SongJson.h"
+#include "app/music/Shelf.h"
 #include "app/music/SongRights.h"
 #include "app/music/Together.h"
 #include "app/system/Config.h"
@@ -26,11 +27,9 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
-#include <condition_variable>
 #include <filesystem>
 #include <iterator>
 #include <memory>
-#include <mutex>
 #include <numeric>
 #include <optional>
 #include <random>
@@ -90,6 +89,10 @@ namespace Player {
         double seekValue = 0.0;
         double resumeAt = 0.0;
         std::int64_t heardId = 0;
+        std::int64_t heardArtistId = 0;
+        std::int64_t heardDurationMs = 0;
+        int heardFee = 0;
+        int heardBitrateKbps = 0;
         std::int64_t heardSourceId = 0;
         std::string heardSourceType;
         bool heardLocal = false;
@@ -117,37 +120,15 @@ namespace Player {
         std::unordered_set<std::int64_t> dlDoneSongs;
         std::unordered_set<std::int64_t> dlUsableSongs;
         std::unordered_map<std::int64_t, std::vector<CachedDownloadItem>> dlUnindexedBySong;
-        struct ActiveReport {
-            std::int64_t songId = 0;
-            std::int64_t sourceId = 0;
-            std::string sourceType;
-            std::int64_t userId = 0;
-            std::uint64_t apiSession = 0;
-            std::mutex lock;
-            std::condition_variable ready;
-            bool startDone = false;
-        };
-
-        struct ReportStartGuard {
-            std::shared_ptr<ActiveReport> state;
-            bool done = false;
-
-            ~ReportStartGuard() {
-                if (state && !done) {
-                    {
-                        std::lock_guard<std::mutex> guard(state->lock);
-                        state->startDone = true;
-                    }
-                    state->ready.notify_all();
-                }
-            }
-        };
 
         double heardAudio = 0.0;
         double heardElapsed = 0.0;
+        std::int64_t heardStartMs = 0;
         std::optional<std::chrono::steady_clock::time_point> playingSince;
         bool heardReportableLocal = false;
-        std::shared_ptr<ActiveReport> activeReport;
+        bool heardStartReported = false;
+        std::int64_t heardUserId = 0;
+        std::uint64_t heardApiSession = 0;
         constexpr double REPORT_SECONDS = 30.0;
         constexpr double FINISH_SECONDS = 10.0;
         std::chrono::steady_clock::time_point lastSaved = std::chrono::steady_clock::now();
@@ -186,6 +167,7 @@ namespace Player {
             PlayUrlInfo info;
             std::string localPath;
             std::string localLabel;
+            int localBitrateKbps = 0;
             bool localHijack = false;
             bool localDirect = false;
             std::shared_ptr<MediaSession> next;
@@ -468,6 +450,7 @@ namespace Player {
         void resetBlendLocal() {
             blend.localPath.clear();
             blend.localLabel.clear();
+            blend.localBitrateKbps = 0;
             blend.localHijack = false;
             blend.localDirect = false;
         }
@@ -682,6 +665,98 @@ namespace Player {
             return value ? qualityName(*value) : "";
         }
 
+        int bitrateKbpsOfQuality(Quality q) {
+            switch (q) {
+                case Quality::Standard: return 128;
+                case Quality::Higher: return 192;
+                case Quality::Exhigh: return 320;
+                case Quality::Lossless:
+                case Quality::Hires:
+                case Quality::Jyeffect:
+                case Quality::Sky:
+                case Quality::Jymaster: return 999;
+            }
+            return 320;
+        }
+
+        int bitrateKbpsOfPlayInfo(const PlayUrlInfo& info) {
+            if (info.br > 0) {
+                return info.br >= 10000 ? (int) ((info.br + 500) / 1000) : (int) info.br;
+            }
+            if (auto q = qualityOf(info.level)) {
+                return bitrateKbpsOfQuality(*q);
+            }
+            return bitrateKbpsOfQuality(preferred);
+        }
+
+        int bitrateKbpsOfLocalPath(const std::string& path, std::int64_t* outDurationMs = nullptr) {
+            if (!path.empty()) {
+                if (auto indexed = LocalIndex::findByPath(path)) {
+                    if (outDurationMs && *outDurationMs <= 0 && indexed->file.durationMs > 0) {
+                        *outDurationMs = indexed->file.durationMs;
+                    }
+                    if (indexed->file.bitrateKbps > 0) {
+                        return indexed->file.bitrateKbps;
+                    }
+                    return bitrateKbpsOfQuality(
+                            (Quality) std::clamp(indexed->file.qualityLevel, 0, QUALITY_COUNT - 1));
+                }
+                if (heardId > 0) {
+                    refreshDownloadCache();
+                    auto it = dlUnindexedBySong.find(heardId);
+                    if (it != dlUnindexedBySong.end()) {
+                        std::string key = LocalDatabase::normalizePathKey(path);
+                        for (const CachedDownloadItem& item : it->second) {
+                            if (LocalDatabase::normalizePathKey(item.path) == key) {
+                                if (outDurationMs && *outDurationMs <= 0 && item.durationMs > 0) {
+                                    *outDurationMs = item.durationMs;
+                                }
+                                if (item.bitrateKbps > 0) {
+                                    return item.bitrateKbps;
+                                }
+                                return bitrateKbpsOfQuality(
+                                        (Quality) std::clamp(item.quality, 0, QUALITY_COUNT - 1));
+                            }
+                        }
+                    }
+                }
+            }
+            return downloadFormatRank(path) >= 3 ? 999 : 320;
+        }
+
+        const char* reportModeName(Mode value) {
+            switch (value) {
+                case Mode::Order: return "order";
+                case Mode::Loop: return "circulation";
+                case Mode::Single: return "single";
+                case Mode::Shuffle: return "random";
+                case Mode::Heart:
+                case Mode::Roam: return "ai";
+            }
+            return "circulation";
+        }
+
+        void clearHeardSong() {
+            heardId = 0;
+            heardArtistId = 0;
+            heardDurationMs = 0;
+            heardFee = 0;
+            heardBitrateKbps = 0;
+            heardSourceId = 0;
+            heardSourceType.clear();
+            heardStartReported = false;
+        }
+
+        void setHeardSong(const MusicSearch::Song& song) {
+            heardId = song.id;
+            heardArtistId = song.artistIds.empty() ? 0 : song.artistIds.front();
+            heardDurationMs = song.durationMs;
+            heardFee = song.vip ? 1 : 0;
+            heardBitrateKbps = 0;
+            heardSourceId = song.sourceId;
+            heardSourceType = song.sourceType;
+        }
+
         bool reportingActive() {
             return playReportEnabled && !trialClip && (!hijackedNow || hijackReportEnabled);
         }
@@ -689,9 +764,69 @@ namespace Player {
         void resetHeardState() {
             heardAudio = 0.0;
             heardElapsed = 0.0;
+            heardStartMs = 0;
             playingSince.reset();
             heardReportableLocal = false;
-            activeReport.reset();
+            heardStartReported = false;
+            heardUserId = 0;
+            heardApiSession = 0;
+        }
+
+        b_music_base_ncm::MusicPlayReport makeHeardPayload(int playedSeconds, std::string_view reasonView, bool local,
+                                                           std::int64_t startMs) {
+            int durationSeconds = 0;
+            if (session && session->duration() > 0.0) {
+                durationSeconds = (int) session->duration();
+            } else if (heardDurationMs > 0) {
+                durationSeconds = (int) (heardDurationMs / 1000);
+            }
+
+            const Mode activeMode = original ? original->mode : playMode;
+            b_music_base_ncm::MusicPlayReport payload{};
+            payload.id = heardId;
+            payload.artist_id = heardArtistId;
+            payload.played_sec = playedSeconds;
+            payload.duration_sec = durationSeconds;
+            payload.end = reasonView == "ui" ? std::string("ui-ui") : std::string(reasonView);
+            payload.local = local;
+            payload.source_id = heardSourceId;
+            payload.source_type = !heardSourceType.empty() ? heardSourceType : std::string(local ? "local" : "list");
+            payload.bitrate_kbps = heardBitrateKbps > 0 ? heardBitrateKbps : bitrateKbpsOfQuality(preferred);
+            payload.start_time_ms = startMs;
+            payload.background = false;
+            payload.fee = heardFee;
+            payload.play_mode = reportModeName(activeMode);
+            payload.music_effect_id =
+                    SoundEffects::enabled() && SoundEffects::selected() > 0 ? SoundEffects::selected() : -1;
+            payload.device_effect = false;
+            payload.cloud_disk = payload.source_type == "cloud";
+            payload.is_heart = activeMode == Mode::Heart || activeMode == Mode::Roam;
+            return payload;
+        }
+
+        void reportStart() {
+            if (heardStartReported || !reportingActive() || heardId <= 0) {
+                return;
+            }
+            if (!Account::signedIn() || !MusicApi::ready()) {
+                return;
+            }
+            heardStartReported = true;
+            const std::uint64_t apiSession = heardApiSession > 0 ? heardApiSession : MusicApi::sessionId();
+            b_music_base_ncm::MusicPlayReport payload = makeHeardPayload(0, "playend", heardLocal, heardStartMs);
+            MusicApi::post(
+                    [payload = std::move(payload), apiSession](MusicApi::Client& client,
+                                                               std::stop_token) -> AsyncTasks::Continuation {
+                        if (MusicApi::sessionId() != apiSession) {
+                            return nullptr;
+                        }
+                        auto res = client.report_music_play_start(payload);
+                        if (res && *res) {
+                            return []() { Shelf::notifyPlayed(); };
+                        }
+                        return nullptr;
+                    },
+                    nullptr);
         }
 
         void harvestHeard(bool stopClock) {
@@ -706,6 +841,16 @@ namespace Player {
                                  !session->buffering() && !session->ended() && !session->failed();
             if (running) {
                 playingSince = now;
+                if (heardStartMs <= 0) {
+                    heardStartMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           std::chrono::system_clock::now().time_since_epoch())
+                                           .count();
+                }
+                if (heardUserId <= 0 && Account::signedIn() && MusicApi::ready()) {
+                    heardUserId = Account::profile().userId;
+                    heardApiSession = MusicApi::sessionId();
+                }
+                reportStart();
             } else {
                 playingSince.reset();
             }
@@ -716,41 +861,18 @@ namespace Player {
                 heardAudio += audioSec;
                 heardElapsed += elapsedSec;
                 heardReportableLocal = heardLocal;
+                if (heardStartMs <= 0) {
+                    const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                               std::chrono::system_clock::now().time_since_epoch())
+                                               .count();
+                    const double played = audioSec > 0.0 ? audioSec : elapsedSec;
+                    heardStartMs = std::max<std::int64_t>(1, nowMs - (std::int64_t) std::llround(played * 1000.0));
+                }
+                if (heardUserId <= 0 && Account::signedIn() && MusicApi::ready()) {
+                    heardUserId = Account::profile().userId;
+                    heardApiSession = MusicApi::sessionId();
+                }
             }
-        }
-
-        std::shared_ptr<ActiveReport> startReportSession() {
-            if (activeReport) {
-                return activeReport;
-            }
-            if (!playReportEnabled || heardId <= 0 || (heardAudio <= 0.0 && heardElapsed <= 0.0) || !Account::signedIn() ||
-                !MusicApi::ready()) {
-                return nullptr;
-            }
-            auto state = std::make_shared<ActiveReport>();
-            state->songId = heardId;
-            state->sourceId = heardSourceId;
-            state->sourceType = heardSourceType;
-            state->userId = Account::profile().userId;
-            state->apiSession = MusicApi::sessionId();
-            activeReport = state;
-            auto guard = std::make_shared<ReportStartGuard>();
-            guard->state = state;
-            MusicApi::post(
-                    [state, guard](MusicApi::Client& client, std::stop_token) -> AsyncTasks::Continuation {
-                        if (MusicApi::sessionId() == state->apiSession) {
-                            (void) client.notify_music_play_start(state->songId, state->sourceId);
-                        }
-                        {
-                            std::lock_guard<std::mutex> lock(state->lock);
-                            state->startDone = true;
-                        }
-                        guard->done = true;
-                        state->ready.notify_all();
-                        return nullptr;
-                    },
-                    nullptr);
-            return state;
         }
 
         void report(const char* end) {
@@ -758,48 +880,52 @@ namespace Player {
             double audioSec = heardAudio;
             double elapsedSec = heardElapsed;
             bool local = heardReportableLocal;
+            bool startSent = heardStartReported;
+            std::int64_t startMs = heardStartMs;
+            std::int64_t userId = heardUserId;
+            std::uint64_t apiSession = heardApiSession;
+            resetHeardState();
+
             std::string_view reasonView(end ? end : "");
-            bool validReason = reasonView == "playend" || reasonView == "ui";
+            bool validReason =
+                    reasonView == "playend" || reasonView == "ui" || reasonView == "ui-ui" || reasonView == "exception";
             bool isEnd = reasonView == "playend";
             int audioSeconds = (int) std::lround(audioSec);
             int elapsedSeconds = (int) std::lround(elapsedSec);
             int least = isEnd ? (int) FINISH_SECONDS : (int) REPORT_SECONDS;
             int seconds = audioSeconds > 0 ? audioSeconds : elapsedSeconds;
-            if (validReason && seconds >= least && !activeReport) {
-                (void) startReportSession();
-            }
-            auto state = std::move(activeReport);
-            resetHeardState();
-            if (!playReportEnabled || !state || !validReason || seconds < least) {
+            if (!playReportEnabled || heardId <= 0 || !validReason || seconds < least) {
                 return;
             }
-            if (!Account::signedIn() || Account::profile().userId != state->userId ||
-                MusicApi::sessionId() != state->apiSession) {
+            if (!Account::signedIn() || !MusicApi::ready()) {
                 return;
             }
-            std::string reason(reasonView);
+            if (userId > 0) {
+                if (Account::profile().userId != userId || MusicApi::sessionId() != apiSession) {
+                    return;
+                }
+            } else {
+                apiSession = MusicApi::sessionId();
+            }
+
+            b_music_base_ncm::MusicPlayReport payload = makeHeardPayload(seconds, reasonView, local, startMs);
+
             MusicApi::post(
-                    [state, seconds, reason = std::move(reason), local](MusicApi::Client& client,
-                                                                        std::stop_token) -> AsyncTasks::Continuation {
-                        {
-                            std::unique_lock<std::mutex> lock(state->lock);
-                            state->ready.wait(lock, [&] { return state->startDone; });
-                        }
-                        if (MusicApi::sessionId() != state->apiSession) {
+                    [payload = std::move(payload), apiSession, startSent](MusicApi::Client& client,
+                                                                          std::stop_token) -> AsyncTasks::Continuation {
+                        if (MusicApi::sessionId() != apiSession) {
                             return nullptr;
                         }
-                        (void) client.notify_music_play_done(state->songId, seconds, reason, local, state->sourceId,
-                                                             state->sourceType);
+                        if (!startSent) {
+                            (void) client.report_music_play_start(payload);
+                        }
+                        auto res = client.report_music_play(payload);
+                        if (res && *res) {
+                            return []() { Shelf::notifyPlayed(); };
+                        }
                         return nullptr;
                     },
                     nullptr);
-        }
-
-        void announce() {
-            if (!reportingActive() || activeReport || status != State::Playing) {
-                return;
-            }
-            (void) startReportSession();
         }
 
         void listen() {
@@ -807,7 +933,6 @@ namespace Player {
                 return;
             }
             harvestHeard();
-            announce();
         }
 
         void load(size_t index, double startAt, bool play, bool samePlay = false);
@@ -847,9 +972,7 @@ namespace Player {
             ++ticket;
             release();
             resetHeardState();
-            heardId = 0;
-            heardSourceId = 0;
-            heardSourceType.clear();
+            clearHeardSong();
             status = State::Paused;
             resumeAt = 0.0;
             failures = 0;
@@ -1013,6 +1136,7 @@ namespace Player {
             }
             status = running ? State::Playing : State::Paused;
             heardLocal = true;
+            heardBitrateKbps = bitrateKbpsOfLocalPath(path, &heardDurationMs);
             hijackedNow = false;
             hijackedPath.clear();
             activeLocalFile = path;
@@ -1038,6 +1162,12 @@ namespace Player {
             }
             status = running ? State::Playing : State::Paused;
             heardLocal = true;
+            if (heardDurationMs <= 0 && match.durationMs > 0) {
+                heardDurationMs = match.durationMs;
+            }
+            heardBitrateKbps = match.bitrateKbps > 0
+                    ? match.bitrateKbps
+                    : bitrateKbpsOfQuality((Quality) std::clamp(match.qualityLevel, 0, QUALITY_COUNT - 1));
             hijackedNow = true;
             hijackedPath = match.path;
             activeLocalFile.clear();
@@ -1166,6 +1296,7 @@ namespace Player {
                         }
                         status = running ? State::Playing : State::Paused;
                         heardLocal = false;
+                        heardBitrateKbps = bitrateKbpsOfPlayInfo(info);
                         hijackedNow = false;
                         hijackedPath.clear();
                         activeLocalFile.clear();
@@ -1244,17 +1375,13 @@ namespace Player {
             release();
             if (index >= list.size()) {
                 resetHeardState();
-                heardId = 0;
-                heardSourceId = 0;
-                heardSourceType.clear();
+                clearHeardSong();
                 status = State::Idle;
                 return;
             }
             at = index;
             resumeAt = startAt;
-            heardId = list[at].id;
-            heardSourceId = list[at].sourceId;
-            heardSourceType = list[at].sourceType;
+            setHeardSong(list[at]);
             heardLocal = !list[at].file.empty();
             hijackedNow = false;
             hijackedPath.clear();
@@ -1613,6 +1740,7 @@ namespace Player {
             bool useLocal = false;
             bool localHijack = false;
             bool localDirect = false;
+            int localBitrateKbps = 0;
             std::string localPath;
             std::string localLabel;
             if (!to.file.empty()) {
@@ -1634,6 +1762,7 @@ namespace Player {
                 if (match) {
                     useLocal = true;
                     localHijack = true;
+                    localBitrateKbps = match->bitrateKbps;
                     localPath = match->path;
                     localLabel = match->qualityLabel.empty() ? LocalIndex::formatQualityLabel(match->qualityLevel)
                                                              : match->qualityLabel;
@@ -1663,8 +1792,8 @@ namespace Player {
                         }
                         return BlendMaterial{std::move(*features), std::move(*urls)};
                     },
-                    [serial, fromId, toId, fromLength, toLength, quality, useLocal, localHijack, localDirect, localPath,
-                     localLabel](MusicApi::Result<BlendMaterial> result) mutable {
+                    [serial, fromId, toId, fromLength, toLength, quality, useLocal, localHijack, localDirect,
+                     localBitrateKbps, localPath, localLabel](MusicApi::Result<BlendMaterial> result) mutable {
                         if (serial != blend.serial || blend.stage != Blend::Stage::Planning) {
                             return;
                         }
@@ -1693,6 +1822,7 @@ namespace Player {
                                         useLocal = true;
                                         localHijack = true;
                                         localDirect = false;
+                                        localBitrateKbps = match->bitrateKbps;
                                         localPath = match->path;
                                         localLabel = match->qualityLabel.empty()
                                                 ? LocalIndex::formatQualityLabel(match->qualityLevel)
@@ -1718,6 +1848,7 @@ namespace Player {
                                 useLocal = true;
                                 localHijack = true;
                                 localDirect = false;
+                                localBitrateKbps = fallback->bitrateKbps;
                                 localPath = fallback->path;
                                 localLabel = fallback->qualityLabel.empty()
                                         ? LocalIndex::formatQualityLabel(fallback->qualityLevel)
@@ -1757,6 +1888,7 @@ namespace Player {
                             blend.info = {};
                             blend.localPath = std::move(localPath);
                             blend.localLabel = std::move(localLabel);
+                            blend.localBitrateKbps = localBitrateKbps;
                             blend.localHijack = localHijack;
                             blend.localDirect = localDirect;
                         } else {
@@ -1797,11 +1929,13 @@ namespace Player {
             blend.next.reset();
             at = target;
             resumeAt = 0.0;
-            heardId = list[at].id;
-            heardSourceId = list[at].sourceId;
-            heardSourceType = list[at].sourceType;
+            setHeardSong(list[at]);
             bool toLocal = blend.localHijack || blend.localDirect;
             heardLocal = toLocal;
+            heardBitrateKbps = toLocal
+                    ? (blend.localBitrateKbps > 0 ? blend.localBitrateKbps
+                                                  : bitrateKbpsOfLocalPath(blend.localPath, &heardDurationMs))
+                    : bitrateKbpsOfPlayInfo(blend.info);
             hijackedNow = blend.localHijack;
             hijackedPath = blend.localHijack ? blend.localPath : std::string();
             activeLocalFile = blend.localDirect ? blend.localPath : std::string();
@@ -1961,9 +2095,7 @@ namespace Player {
             trialClip = saved.trial;
             official = saved.official;
             heardLocal = saved.local;
-            heardId = 0;
-            heardSourceId = 0;
-            heardSourceType.clear();
+            clearHeardSong();
             status = list.empty() ? State::Idle : State::Paused;
             if (resume && saved.playing && !list.empty()) {
                 load(at, saved.position, true);
@@ -2559,9 +2691,7 @@ namespace Player {
         ++revision;
         at = 0;
         resumeAt = 0.0;
-        heardId = 0;
-        heardSourceId = 0;
-        heardSourceType.clear();
+        clearHeardSong();
         status = State::Idle;
         saveQueue();
     }

@@ -118,7 +118,11 @@ CloudMusicClient::CloudMusicClient(ClientConfig config)
     : cookie_jar_(std::make_shared<CookieJar>()),
       http_(std::move(config.http), cookie_jar_),
       default_crypto_(config.default_crypto),
-      encrypted_response_(config.encrypted_response) {}
+      encrypted_response_(config.encrypted_response),
+      bi_log_session_id_(std::max<std::int64_t>(
+          1, std::chrono::duration_cast<std::chrono::seconds>(
+                 std::chrono::system_clock::now().time_since_epoch())
+                 .count())) {}
 
 ApiRequestOptions CloudMusicClient::make_endpoint_options(
     std::string_view api_path, std::string json_data,
@@ -227,6 +231,7 @@ Result<ImportedSessionInfo> CloudMusicClient::import_local_client_session(
   }
   cached_user_id_.store(info.user_id > 0 ? info.user_id : 0,
                         std::memory_order_relaxed);
+  bi_alive_day_.store(0, std::memory_order_relaxed);
   http_.clear_xeapi_session();
   return info;
 }
@@ -235,6 +240,7 @@ void CloudMusicClient::set_session_token(std::string_view music_u,
                                          std::string_view csrf) {
   cookie_jar_->set_login_session(music_u, csrf);
   cached_user_id_.store(0, std::memory_order_relaxed);
+  bi_alive_day_.store(0, std::memory_order_relaxed);
   http_.clear_xeapi_session();
 }
 
@@ -260,6 +266,7 @@ Result<void> CloudMusicClient::import_session_string(
   if (trimmed.front() == '{' || trimmed.front() == '[') {
     BMN_TRY(cookie_jar_->import_session_json(trimmed));
     cached_user_id_.store(0, std::memory_order_relaxed);
+    bi_alive_day_.store(0, std::memory_order_relaxed);
     http_.clear_xeapi_session();
     return Result<void>::ok();
   }
@@ -276,12 +283,14 @@ Result<void> CloudMusicClient::import_session_string(
       cookie_jar_->remove_cookie("MUSIC_A");
     }
     cached_user_id_.store(0, std::memory_order_relaxed);
+    bi_alive_day_.store(0, std::memory_order_relaxed);
     http_.clear_xeapi_session();
     return Result<void>::ok();
   }
 
   cookie_jar_->set_login_session(trimmed);
   cached_user_id_.store(0, std::memory_order_relaxed);
+  bi_alive_day_.store(0, std::memory_order_relaxed);
   http_.clear_xeapi_session();
   return Result<void>::ok();
 }
@@ -322,6 +331,7 @@ CloudMusicClient::login_with_phone(PhoneLoginType type, std::string_view phone,
     if (out.profile.user_id() > 0) {
       cached_user_id_.store(out.profile.user_id(), std::memory_order_relaxed);
     }
+    bi_alive_day_.store(0, std::memory_order_relaxed);
   }
   return out;
 }
@@ -352,6 +362,7 @@ CloudMusicClient::login_with_email(std::string_view email,
     if (out.profile.user_id() > 0) {
       cached_user_id_.store(out.profile.user_id(), std::memory_order_relaxed);
     }
+    bi_alive_day_.store(0, std::memory_order_relaxed);
   }
   return out;
 }
@@ -431,6 +442,7 @@ Result<bool> CloudMusicClient::logout() {
   cookie_jar_->remove_cookie("__csrf");
   cookie_jar_->remove_cookie("MUSIC_A");
   cached_user_id_.store(0, std::memory_order_relaxed);
+  bi_alive_day_.store(0, std::memory_order_relaxed);
   BMN_TRY_ASSIGN(const auto doc, parse_response_json(resp, "logout"));
   return j_int(doc, "code", -1) == 200;
 }
@@ -2387,62 +2399,449 @@ Result<std::string> CloudMusicClient::batch(std::string_view batch_json) {
   return resp.body;
 }
 
-Result<bool> CloudMusicClient::post_client_log(std::string_view logs_json) {
-  nlohmann::json data;
-  data["logs"] = std::string(logs_json);
-  ApiRequestOptions opts = make_endpoint_options(
-      "/api/feedback/weblog", data.dump(), EncryptionMode::Eapi, false);
-  if (opts.crypto != EncryptionMode::Weapi) {
-    opts.crypto = EncryptionMode::Eapi;
-    opts.ua = UserAgentType::Client;
-    opts.url = "https://clientlog.music.163.com/eapi/feedback/weblog";
-    opts.os = "osx";
-    opts.encrypted_response = false;
-    opts.allow_degrade = false;
+namespace {
+
+constexpr std::string_view kClientLogBoundary =
+    "0xKhTmLbOuNdArY-0EACC579-4631-4F5D-AC62-21DF87C1674B";
+constexpr std::string_view kTrackPlayMspm = "5db80679f679ee33583fda64";
+constexpr std::string_view kDawnDefaultRefer = "[F:26][s][0][_ai]";
+
+struct ClientLogHttpContext {
+  std::string app_ver;
+  std::vector<std::pair<std::string, std::string>> headers;
+};
+
+ClientLogHttpContext build_client_log_http_context(
+    const HttpConfig &cfg, const std::shared_ptr<CookieJar> &cookie_jar,
+    std::string_view target_url, nlohmann::json *out_cc_json) {
+  ClientLogHttpContext ctx{};
+  ctx.app_ver = cfg.app_ver_full;
+  if ((ctx.app_ver.empty() || ctx.app_ver == kDefaultAppVerFull) &&
+      cookie_jar) {
+    if (const auto cookie_ver = cookie_jar->cookie_value("appver");
+        cookie_ver.has_value() && !cookie_ver->empty()) {
+      ctx.app_ver = *cookie_ver;
+    }
   }
-  BMN_TRY_ASSIGN(const auto resp, http_.api_request(opts));
-  BMN_TRY_ASSIGN(const auto doc, parse_response_json(resp, "post_client_log"));
-  return j_int(doc, "code", -1) == 200;
+  if (ctx.app_ver.empty()) {
+    ctx.app_ver = std::string(kDefaultAppVerFull);
+  }
+
+  std::string cookie_hdr;
+  if (cookie_jar) {
+    cookie_hdr = cookie_jar->request_cookie_header(target_url);
+    for (const auto &c : cookie_jar->cookies()) {
+      if (c.name.empty() || c.value.empty()) {
+        continue;
+      }
+      if (!c.path.empty() && c.path != "/") {
+        continue;
+      }
+      if (out_cc_json != nullptr) {
+        (*out_cc_json)[c.name] = c.value;
+      }
+      const std::string needle = c.name + "=";
+      if (cookie_hdr.find(needle) == std::string::npos) {
+        if (!cookie_hdr.empty()) {
+          cookie_hdr += "; ";
+        }
+        cookie_hdr += c.name + "=" + c.value;
+      }
+    }
+  }
+
+  if (out_cc_json != nullptr) {
+    if (!out_cc_json->contains("os")) {
+      (*out_cc_json)["os"] = "pc";
+    }
+    if (!out_cc_json->contains("appver")) {
+      (*out_cc_json)["appver"] = ctx.app_ver;
+    }
+    if (!out_cc_json->contains("channel")) {
+      (*out_cc_json)["channel"] = "netease";
+    }
+  }
+
+  ctx.headers.emplace_back("Accept", "*/*");
+  ctx.headers.emplace_back(
+      "User-Agent",
+      HttpClient::choose_user_agent(UserAgentType::Client, ctx.app_ver));
+  if (!cfg.real_ip.empty()) {
+    ctx.headers.emplace_back("X-Real-IP", cfg.real_ip);
+    ctx.headers.emplace_back("X-Forwarded-For", cfg.real_ip);
+  }
+  ctx.headers.emplace_back("Content-Type", "multipart/form-data;boundary=" +
+                                               std::string(kClientLogBoundary));
+  ctx.headers.emplace_back("Origin", "orpheus://orpheus");
+  if (!cookie_hdr.empty()) {
+    ctx.headers.emplace_back("Cookie", std::move(cookie_hdr));
+  }
+  return ctx;
 }
 
-Result<bool> CloudMusicClient::notify_music_play_start(std::int64_t id,
-                                                       std::int64_t source_id) {
-  const std::string source = source_id > 0 ? std::to_string(source_id) : "";
+int normalize_report_bitrate_kbps(int bitrate_kbps) noexcept {
+  if (bitrate_kbps > 10000) {
+    bitrate_kbps /= 1000;
+  }
+  return bitrate_kbps > 0 ? bitrate_kbps : 320;
+}
+
+}
+
+Result<bool> CloudMusicClient::post_client_log(std::string_view logs_json) {
+  const auto parsed = nlohmann::json::parse(logs_json, nullptr, false);
+  if (parsed.is_discarded() || (!parsed.is_array() && !parsed.is_object())) {
+    return make_error(Errc::InvalidArgument, "Invalid client logs JSON");
+  }
+
+  const auto now_sec = std::chrono::duration_cast<std::chrono::seconds>(
+                           std::chrono::system_clock::now().time_since_epoch())
+                           .count();
+  const std::int64_t bj_day = (now_sec + 28800) / 86400;
+  const std::string ts_str = std::to_string(now_sec);
+
+  std::string plain_lines;
+  bool has_app_alive = false;
+  const auto append_raw = [&](std::string_view action, nlohmann::json payload) {
+    if (action == "sysaction" && j_str(payload, "type") == "appAlive") {
+      has_app_alive = true;
+    }
+    if (!payload.contains("seq")) {
+      payload["seq"] = bi_log_seq_.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (!payload.contains("sessionid")) {
+      payload["sessionid"] = bi_log_session_id_;
+    }
+    if (!payload.contains("patchversion")) {
+      payload["patchversion"] = "";
+    }
+    plain_lines += ts_str;
+    plain_lines.push_back('\x01');
+    plain_lines += action;
+    plain_lines.push_back('\x01');
+    plain_lines += payload.dump();
+    plain_lines.push_back('\n');
+  };
+  const auto append_entry = [&](const nlohmann::json &item) {
+    if (!item.is_object()) {
+      return;
+    }
+    const std::string action = j_str(item, "action");
+    if (action.empty()) {
+      return;
+    }
+    nlohmann::json payload = nlohmann::json::object();
+    if (const auto jit = item.find("json");
+        jit != item.end() && jit->is_object()) {
+      payload = *jit;
+    }
+    append_raw(action, std::move(payload));
+  };
+
+  if (parsed.is_array()) {
+    for (const auto &item : parsed) {
+      append_entry(item);
+    }
+  } else {
+    append_entry(parsed);
+  }
+
+  if (plain_lines.empty()) {
+    return make_error(Errc::InvalidArgument, "Empty client log entries");
+  }
+
+  if (!has_app_alive &&
+      bi_alive_day_.load(std::memory_order_relaxed) != bj_day) {
+    nlohmann::json alive_payload;
+    alive_payload["type"] = "appAlive";
+    append_raw("sysaction", std::move(alive_payload));
+  }
+
+  const std::span<const std::uint8_t> raw_span(
+      reinterpret_cast<const std::uint8_t *>(plain_lines.data()),
+      plain_lines.size());
+  BMN_TRY_ASSIGN(const auto zip_bytes,
+                 crypto::zip_single_file("log", raw_span));
+
+  constexpr std::string_view kClientLogUrl =
+      "https://clientlog.music.163.com/api/feedback/client/log";
+
+  std::string body;
+  body.reserve(zip_bytes.size() + 256);
+  body += "--";
+  body += kClientLogBoundary;
+  body += "\r\nContent-Disposition: form-data;name=\"pclog\";filename=\"log\";"
+          "\r\nContent-Type:application/zip\r\n\r\n";
+  body.append(reinterpret_cast<const char *>(zip_bytes.data()),
+              zip_bytes.size());
+  body += "\r\n--";
+  body += kClientLogBoundary;
+  body += "--\r\n";
+
+  const auto ctx = build_client_log_http_context(http_.config(), cookie_jar_,
+                                                 kClientLogUrl, nullptr);
+
+  BMN_TRY_ASSIGN(const auto resp,
+                 http_.raw_request(HttpMethod::Post, kClientLogUrl, body,
+                                   ctx.headers, false));
+  BMN_TRY_ASSIGN(const auto doc, parse_response_json(resp, "post_client_log"));
+  const bool ok = j_int(doc, "code", -1) == 200;
+  if (ok && has_app_alive) {
+    bi_alive_day_.store(bj_day, std::memory_order_relaxed);
+  }
+  return ok;
+}
+
+Result<bool> CloudMusicClient::post_dawn_log(std::string_view action,
+                                             std::string_view payload_json,
+                                             std::int64_t timestamp_sec) {
+  if (action.empty() || payload_json.empty()) {
+    return make_error(Errc::InvalidArgument, "Invalid Dawn log entry");
+  }
+
+  constexpr std::string_view kDawnUploadUrl =
+      "https://clientlog.music.163.com/api/clientlog/encrypt/upload/"
+      "sysaction?multiupload=true";
+
+  nlohmann::json cc_json = nlohmann::json::object();
+  const auto ctx = build_client_log_http_context(http_.config(), cookie_jar_,
+                                                 kDawnUploadUrl, &cc_json);
+
+  std::string log_line = std::to_string(timestamp_sec);
+  log_line.push_back('\x01');
+  log_line += action;
+  log_line.push_back('\x01');
+  log_line += payload_json;
+
+  std::uint32_t seq = dawn_log_seq_.fetch_add(1, std::memory_order_relaxed);
+  if (seq == 0U) {
+    seq = dawn_log_seq_.fetch_add(1, std::memory_order_relaxed);
+  }
+  const std::string seq_str = std::to_string(seq);
+
+  BMN_TRY_ASSIGN(const auto ncbl_bytes,
+                 crypto::ncbl_encode_dawn_log(log_line, cc_json.dump(), seq));
+
+  std::string body;
+  body.reserve(ncbl_bytes.size() + 256);
+  body += "--";
+  body += kClientLogBoundary;
+  body += "\r\nContent-Disposition: form-data;name=\"file\";filename=\"";
+  body += seq_str;
+  body += "\"\r\n\r\n";
+  body.append(reinterpret_cast<const char *>(ncbl_bytes.data()),
+              ncbl_bytes.size());
+  body += "\r\n--";
+  body += kClientLogBoundary;
+  body += "--\r\n";
+
+  BMN_TRY_ASSIGN(const auto resp,
+                 http_.raw_request(HttpMethod::Post, kDawnUploadUrl, body,
+                                   ctx.headers, false));
+  BMN_TRY_ASSIGN(const auto doc, parse_response_json(resp, "post_dawn_log"));
+  if (j_int(doc, "code", -1) != 200) {
+    return false;
+  }
+  if (doc.contains("data") && doc["data"].is_object() &&
+      doc["data"].contains("successfiles") &&
+      doc["data"]["successfiles"].is_array()) {
+    return !doc["data"]["successfiles"].empty();
+  }
+  return true;
+}
+
+Result<bool> CloudMusicClient::report_app_alive(bool force) {
+  const auto now_sec = std::chrono::duration_cast<std::chrono::seconds>(
+                           std::chrono::system_clock::now().time_since_epoch())
+                           .count();
+  const std::int64_t bj_day = (now_sec + 28800) / 86400;
+  if (!force && bi_alive_day_.load(std::memory_order_relaxed) == bj_day) {
+    return true;
+  }
+
   nlohmann::json action_json;
-  action_json["id"] = id;
+  action_json["type"] = "appAlive";
+
+  nlohmann::json entry;
+  entry["action"] = "sysaction";
+  entry["json"] = std::move(action_json);
+  return post_client_log(nlohmann::json::array({std::move(entry)}).dump());
+}
+
+Result<bool>
+CloudMusicClient::report_music_play(const MusicPlayReport &report) {
+  if (report.id <= 0) {
+    return make_error(Errc::InvalidArgument, "Invalid song id for play report");
+  }
+
+  int sec = std::max(1, report.played_sec);
+  if (report.duration_sec > 0) {
+    sec = std::min(sec, std::max(1, report.duration_sec));
+  }
+  const int duration_sec = report.duration_sec > 0 ? report.duration_sec : sec;
+
+  std::string end_reason =
+      report.end.empty() ? std::string("playend") : report.end;
+  if (end_reason == "ui") {
+    end_reason = "ui-ui";
+  }
+
+  const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::system_clock::now().time_since_epoch())
+                          .count();
+  const std::int64_t now_sec = now_ms / 1000LL;
+  const std::int64_t start_ms =
+      report.start_time_ms > 0
+          ? report.start_time_ms
+          : std::max<std::int64_t>(0, now_ms - static_cast<std::int64_t>(sec) *
+                                                   1000LL);
+
+  const int bitrate_kbps = normalize_report_bitrate_kbps(report.bitrate_kbps);
+  const std::string mode_str =
+      report.play_mode.empty() ? std::string("circulation") : report.play_mode;
+  const std::string sec_str = std::to_string(sec);
+
+  nlohmann::json action_json;
   action_json["type"] = "song";
-  action_json["mainsite"] = "1";
-  action_json["mainsiteWeb"] = "1";
-  action_json["content"] = source.empty() ? "" : "id=" + source;
+  action_json["id"] = report.id;
+  action_json["artistid"] = std::max<std::int64_t>(0, report.artist_id);
+  action_json["time"] = sec_str;
+  action_json["download"] = report.local ? 1 : 0;
+  action_json["end"] = std::move(end_reason);
+  action_json["source"] =
+      report.source_type.empty() ? std::string("list") : report.source_type;
+  if (report.source_id > 0) {
+    action_json["sourceId"] = report.source_id;
+  }
+  action_json["network"] = 1;
+  action_json["bitrate"] = std::to_string(bitrate_kbps);
+  action_json["startlogtime"] = std::to_string(start_ms);
+  action_json["status"] = report.background ? "back" : "front";
+  action_json["fee"] = std::max(0, report.fee);
+  action_json["wifi"] = 1;
+  action_json["play_mode"] = mode_str;
+  action_json["mspm"] = std::string(kTrackPlayMspm);
+  if (report.music_effect_id > 0) {
+    action_json["is_device"] = report.device_effect ? "1" : "0";
+    action_json["musiceffect_id"] = std::to_string(report.music_effect_id);
+  } else {
+    action_json["is_device"] = "-1";
+    action_json["musiceffect_id"] = "-1";
+  }
+
+  nlohmann::json dawn_json = action_json;
+  dawn_json["realtime"] = sec_str;
+  dawn_json["mode"] = mode_str;
+  dawn_json["resource_ratio"] = duration_sec;
+  dawn_json["file"] = report.cloud_disk ? "0" : (report.local ? "1" : "4");
+  dawn_json["app_mode"] = 1;
+  dawn_json["is_heart"] = (report.is_heart || mode_str == "ai") ? "1" : "0";
+  dawn_json["resource_time"] = sec_str;
+  dawn_json["alg"] = "";
+  dawn_json["lyriceffect"] = -1;
+  dawn_json["_addrefer"] = std::string(kDawnDefaultRefer);
+  dawn_json["_multirefers"] =
+      nlohmann::json::array({std::string(kDawnDefaultRefer)});
+
+  auto dawn_res = post_dawn_log("_pld", dawn_json.dump(), now_sec);
+
+  nlohmann::json entry;
+  entry["action"] = "play";
+  entry["json"] = std::move(action_json);
+  (void)post_client_log(nlohmann::json::array({std::move(entry)}).dump());
+
+  return dawn_res;
+}
+
+Result<bool>
+CloudMusicClient::report_music_play_start(const MusicPlayReport &report) {
+  if (report.id <= 0) {
+    return make_error(Errc::InvalidArgument,
+                      "Invalid song id for play start report");
+  }
+
+  const auto now_sec = std::chrono::duration_cast<std::chrono::seconds>(
+                           std::chrono::system_clock::now().time_since_epoch())
+                           .count();
+
+  const int bitrate_kbps = normalize_report_bitrate_kbps(report.bitrate_kbps);
+  const std::int64_t bitrate_bps =
+      static_cast<std::int64_t>(bitrate_kbps) * 1000LL;
+  const std::string level_str(
+      audio_level_to_string(audio_level_from_bitrate(bitrate_bps)));
+  const std::string source_str =
+      report.source_type.empty() ? std::string("list") : report.source_type;
+  const std::string mode_str =
+      report.play_mode.empty() ? std::string("circulation") : report.play_mode;
+  const char *status_str = report.background ? "back" : "front";
+
+  nlohmann::json plv_json;
+  plv_json["source"] = source_str;
+  if (report.source_id > 0) {
+    plv_json["sourceId"] = report.source_id;
+  }
+  plv_json["download"] = report.local ? 1 : 0;
+  plv_json["mode"] = mode_str;
+  plv_json["alg"] = "";
+  plv_json["status"] = status_str;
+  plv_json["id"] = report.id;
+  plv_json["fee"] = std::max(0, report.fee);
+  plv_json["sound_quality"] = level_str;
+  plv_json["type"] = "song";
+  plv_json["resource_ratio"] = 0;
+  plv_json["bitrate"] = bitrate_bps;
+  plv_json["musiceffect_id"] = report.music_effect_id > 0
+                                   ? std::to_string(report.music_effect_id)
+                                   : std::string();
+  plv_json["bitrate_level"] = level_str;
+  plv_json["app_mode"] = 1;
+  plv_json["is_heart"] = (report.is_heart || mode_str == "ai") ? "1" : "0";
+  plv_json["resource_time"] = std::max(0, report.duration_sec);
+  plv_json["_addrefer"] = std::string(kDawnDefaultRefer);
+  plv_json["_multirefers"] =
+      nlohmann::json::array({std::string(kDawnDefaultRefer)});
+
+  auto dawn_res = post_dawn_log("_plv", plv_json.dump(), now_sec);
+
+  nlohmann::json action_json;
+  action_json["id"] = report.id;
+  action_json["type"] = "song";
+  action_json["source"] = source_str;
+  if (report.source_id > 0) {
+    action_json["sourceId"] = report.source_id;
+  }
+  action_json["status"] = status_str;
+  action_json["wifi"] = 1;
 
   nlohmann::json entry;
   entry["action"] = "startplay";
   entry["json"] = std::move(action_json);
-  return post_client_log(nlohmann::json::array({std::move(entry)}).dump());
+  (void)post_client_log(nlohmann::json::array({std::move(entry)}).dump());
+
+  return dawn_res;
+}
+
+Result<bool> CloudMusicClient::notify_music_play_start(std::int64_t id,
+                                                       std::int64_t source_id) {
+  MusicPlayReport report{};
+  report.id = id;
+  report.source_id = source_id;
+  report.source_type = "list";
+  return report_music_play_start(report);
 }
 
 Result<bool> CloudMusicClient::notify_music_play_done(
     std::int64_t id, int played_sec, std::string_view end, bool local,
     std::int64_t source_id, std::string_view source_type) {
-  const std::string source = source_id > 0 ? std::to_string(source_id) : "";
-  nlohmann::json action_json;
-  action_json["download"] = local ? 1 : 0;
-  action_json["end"] = std::string(end);
-  action_json["id"] = id;
-  action_json["sourceId"] = source;
-  action_json["time"] = std::max(1, played_sec);
-  action_json["type"] = "song";
-  action_json["wifi"] = 0;
-  action_json["source"] =
+  MusicPlayReport report{};
+  report.id = id;
+  report.played_sec = played_sec;
+  report.end = std::string(end);
+  report.local = local;
+  report.source_id = source_id;
+  report.source_type =
       source_type.empty() ? std::string("list") : std::string(source_type);
-  action_json["mainsite"] = "1";
-  action_json["mainsiteWeb"] = "1";
-  action_json["content"] = source.empty() ? "" : "id=" + source;
-
-  nlohmann::json entry;
-  entry["action"] = "play";
-  entry["json"] = std::move(action_json);
-  return post_client_log(nlohmann::json::array({std::move(entry)}).dump());
+  return report_music_play(report);
 }
 
 Result<crypto::XeapiPublicKey>

@@ -4,6 +4,7 @@
 #include "app/system/Notices.h"
 
 #include <algorithm>
+#include <chrono>
 #include <unordered_set>
 #include <span>
 #include <utility>
@@ -17,6 +18,8 @@ namespace Shelf {
         constexpr int COLLECTION_PAGE = 30;
 
         Recent recentState;
+        bool recentDirty = false;
+        std::chrono::steady_clock::time_point recentRefreshAt{};
         Cloud cloudState;
         Paged<MusicSearch::Album> albumState;
         Paged<MusicSearch::Artist> artistState;
@@ -168,6 +171,8 @@ namespace Shelf {
     const Recent& recent() {
         if (!recentState.loaded && !recentState.loading && recentState.problem.empty()) {
             refreshRecent();
+        } else if (recentDirty && !recentState.loading && std::chrono::steady_clock::now() >= recentRefreshAt) {
+            refreshRecent();
         }
         return recentState;
     }
@@ -176,6 +181,7 @@ namespace Shelf {
         if (recentState.loading || !MusicApi::ready() || !Account::signedIn()) {
             return;
         }
+        recentDirty = false;
         recentState.loading = true;
         recentState.problem.clear();
         int serial = generation;
@@ -337,8 +343,14 @@ namespace Shelf {
                 });
     }
 
+    void notifyPlayed() {
+        recentDirty = true;
+        recentRefreshAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(1800);
+    }
+
     void clear() {
         ++generation;
+        recentDirty = false;
         recentState = Recent();
         cloudState = Cloud();
         albumState = Paged<MusicSearch::Album>();
