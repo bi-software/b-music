@@ -3,6 +3,7 @@
 #include "app/player/EffectRack.h"
 #include "app/player/Equalizer.h"
 #include "app/player/MediaSession.h"
+#include "app/system/AsyncTasks.h"
 
 #include <miniaudio.h>
 
@@ -10,7 +11,6 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -18,7 +18,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -358,21 +357,12 @@ namespace AudioOutput {
         const MediaSession* stretchOwner = nullptr;
         std::uint64_t stretchSeeks = 0;
         std::string preferredDevice;
-        std::mutex deviceLock;
-        std::condition_variable deviceCv;
+        std::unique_ptr<AsyncTasks> deviceTasks;
         std::vector<DeviceEntry> deviceEntries;
         std::uint64_t deviceGeneration = 0;
         bool deviceCacheValid = false;
         bool deviceRefreshing = false;
         std::chrono::steady_clock::time_point deviceAskedAt;
-        std::thread deviceWorker;
-        struct DeviceWorkerJoiner {
-            ~DeviceWorkerJoiner() {
-                if (deviceWorker.joinable()) {
-                    deviceWorker.join();
-                }
-            }
-        } deviceWorkerJoiner;
         std::chrono::steady_clock::time_point revivedAt;
 
         float gain = 0.0f;
@@ -559,61 +549,50 @@ namespace AudioOutput {
             return found;
         }
 
-        void spawnDeviceRefresh(std::uint64_t generation) {
-            if (deviceWorker.joinable()) {
-                deviceWorker.join();
+        void spawnDeviceRefresh() {
+            if (deviceRefreshing) {
+                return;
             }
-            deviceWorker = std::thread([generation] {
-                std::vector<DeviceEntry> fresh = enumeratePlaybackDevices();
-                {
-                    std::lock_guard<std::mutex> guard(deviceLock);
-                    if (deviceGeneration == generation) {
-                        deviceEntries = std::move(fresh);
-                        deviceCacheValid = true;
-                    }
-                    deviceRefreshing = false;
-                }
-                deviceCv.notify_all();
-            });
+            if (!deviceTasks) {
+                deviceTasks = std::make_unique<AsyncTasks>();
+            }
+            deviceRefreshing = true;
+            std::uint64_t generation = deviceGeneration;
+            deviceTasks->run(
+                    [generation](std::stop_token) -> AsyncTasks::Continuation {
+                        std::vector<DeviceEntry> fresh = enumeratePlaybackDevices();
+                        return [generation, fresh = std::move(fresh)]() mutable {
+                            if (deviceGeneration == generation) {
+                                deviceEntries = std::move(fresh);
+                                deviceCacheValid = true;
+                            }
+                            deviceRefreshing = false;
+                        };
+                    },
+                    [](const std::string&) -> AsyncTasks::Continuation {
+                        return [] { deviceRefreshing = false; };
+                    });
         }
 
         std::optional<ma_device_id> findDevice(const std::string& name) {
             if (name.empty()) {
                 return std::nullopt;
             }
-            std::uint64_t generation = 0;
-            {
-                std::unique_lock<std::mutex> guard(deviceLock);
-                for (const DeviceEntry& entry : deviceEntries) {
-                    if (entry.name == name) {
-                        return entry.id;
-                    }
+            if (deviceTasks) {
+                deviceTasks->poll();
+            }
+            for (const DeviceEntry& entry : deviceEntries) {
+                if (entry.name == name) {
+                    return entry.id;
                 }
-                if (deviceRefreshing) {
-                    deviceCv.wait(guard, [] { return !deviceRefreshing; });
-                    for (const DeviceEntry& entry : deviceEntries) {
-                        if (entry.name == name) {
-                            return entry.id;
-                        }
-                    }
-                }
-                generation = deviceGeneration;
             }
             std::vector<DeviceEntry> fresh = enumeratePlaybackDevices();
-            std::lock_guard<std::mutex> guard(deviceLock);
-            for (const DeviceEntry& entry : fresh) {
+            deviceEntries = std::move(fresh);
+            deviceCacheValid = true;
+            for (const DeviceEntry& entry : deviceEntries) {
                 if (entry.name == name) {
-                    ma_device_id matched = entry.id;
-                    if (deviceGeneration == generation) {
-                        deviceEntries = std::move(fresh);
-                        deviceCacheValid = true;
-                    }
-                    return matched;
+                    return entry.id;
                 }
-            }
-            if (deviceGeneration == generation) {
-                deviceEntries = std::move(fresh);
-                deviceCacheValid = true;
             }
             return std::nullopt;
         }
@@ -893,19 +872,14 @@ namespace AudioOutput {
             ma_context_uninit(&context);
             contextReady = false;
         }
-        {
-            std::lock_guard<std::mutex> guard(deviceLock);
-            ++deviceGeneration;
+        ++deviceGeneration;
+        if (deviceTasks) {
+            deviceTasks->stop();
+            deviceTasks.reset();
         }
-        if (deviceWorker.joinable()) {
-            deviceWorker.join();
-        }
-        {
-            std::lock_guard<std::mutex> guard(deviceLock);
-            deviceEntries.clear();
-            deviceCacheValid = false;
-            deviceRefreshing = false;
-        }
+        deviceEntries.clear();
+        deviceCacheValid = false;
+        deviceRefreshing = false;
         pinnedRate = 0;
         AudioPulse::clear();
         std::shared_ptr<MediaSession> next;
@@ -918,6 +892,12 @@ namespace AudioOutput {
         source.reset();
         tailFrames = 0;
         tailAt = 0;
+    }
+
+    void poll() {
+        if (deviceTasks) {
+            deviceTasks->poll();
+        }
     }
 
     void revive() {
@@ -1096,45 +1076,34 @@ namespace AudioOutput {
     }
 
     void warmDevices() {
-        std::uint64_t generation = 0;
-        {
-            std::lock_guard<std::mutex> guard(deviceLock);
-            if (deviceCacheValid || deviceRefreshing) {
-                return;
-            }
-            deviceRefreshing = true;
-            deviceAskedAt = std::chrono::steady_clock::now();
-            generation = deviceGeneration;
+        if (deviceTasks) {
+            deviceTasks->poll();
         }
-        spawnDeviceRefresh(generation);
+        if (deviceCacheValid || deviceRefreshing) {
+            return;
+        }
+        deviceAskedAt = std::chrono::steady_clock::now();
+        spawnDeviceRefresh();
     }
 
     bool devicesRefreshing() {
-        std::lock_guard<std::mutex> guard(deviceLock);
         return deviceRefreshing;
     }
 
     std::vector<std::string> devices() {
-        std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-        bool needRefresh = false;
-        std::uint64_t generation = 0;
-        std::vector<std::string> names;
-        {
-            std::lock_guard<std::mutex> guard(deviceLock);
-            bool returned = now - deviceAskedAt > DEVICE_IDLE;
-            deviceAskedAt = now;
-            if ((!deviceCacheValid || returned) && !deviceRefreshing) {
-                deviceRefreshing = true;
-                needRefresh = true;
-                generation = deviceGeneration;
-            }
-            names.reserve(deviceEntries.size());
-            for (const DeviceEntry& entry : deviceEntries) {
-                names.push_back(entry.name);
-            }
+        if (deviceTasks) {
+            deviceTasks->poll();
         }
-        if (needRefresh) {
-            spawnDeviceRefresh(generation);
+        std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        bool returned = now - deviceAskedAt > DEVICE_IDLE;
+        deviceAskedAt = now;
+        if (!deviceCacheValid || returned) {
+            spawnDeviceRefresh();
+        }
+        std::vector<std::string> names;
+        names.reserve(deviceEntries.size());
+        for (const DeviceEntry& entry : deviceEntries) {
+            names.push_back(entry.name);
         }
         return names;
     }
@@ -1144,11 +1113,8 @@ namespace AudioOutput {
             return;
         }
         preferredDevice = name;
-        {
-            std::lock_guard<std::mutex> guard(deviceLock);
-            ++deviceGeneration;
-            deviceCacheValid = false;
-        }
+        ++deviceGeneration;
+        deviceCacheValid = false;
         if (opened) {
             restart();
         }

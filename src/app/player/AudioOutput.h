@@ -26,6 +26,7 @@ namespace AudioOutput {
 
     bool open();
     void close();
+    void poll();
     void revive();
     int sampleRate();
     void attach(std::shared_ptr<MediaSession> session);

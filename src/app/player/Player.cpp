@@ -2355,6 +2355,7 @@ namespace Player {
         }
         MediaControls::poll();
         MediaSession::reap(false);
+        AudioOutput::poll();
         AudioOutput::revive();
         tend();
         if (advancePending) {
