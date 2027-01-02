@@ -23,6 +23,7 @@ enum class GdStudioNode : std::uint8_t { Auto, Org, Xyz, MusicApi };
 
 struct KuwoCandidate {
   std::string name;
+  std::string artist;
   std::string rid;
   std::int64_t duration_ms = -1;
 };

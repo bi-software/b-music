@@ -164,15 +164,13 @@ bool MediaSession::canDecode(const std::filesystem::path& path) {
     return false;
 }
 
-MediaSession::MediaSession(std::string url, std::int64_t size, int sampleRate, bool video, double start, bool analyse,
-                           double minimumSeconds)
+MediaSession::MediaSession(std::string url, std::int64_t size, int sampleRate, bool video, double start, bool analyse)
     : url(std::move(url)),
       expected(size),
       rate(sampleRate > 0 ? sampleRate : 48000),
       wantVideo(video),
       analysed(analyse && !video),
-      startAt(std::max(0.0, start)),
-      minimumSeconds(minimumSeconds) {
+      startAt(std::max(0.0, start)) {
     quiet();
     ring.assign((size_t) (rate * RING_SECONDS) * 2, 0.0f);
     clockBase = startAt;
@@ -305,7 +303,7 @@ bool MediaSession::open() {
     }
     length = seconds;
     videoFlag = d.video != nullptr;
-    return !tooShort();
+    return true;
 }
 
 MediaSession::Decoder::~Decoder() {
@@ -608,11 +606,6 @@ bool MediaSession::ended() const {
 
 bool MediaSession::failed() const {
     return failedFlag;
-}
-
-bool MediaSession::tooShort() const {
-    double seconds = duration();
-    return seconds > 0.0 && seconds < minimumSeconds;
 }
 
 bool MediaSession::fileMissing() const {

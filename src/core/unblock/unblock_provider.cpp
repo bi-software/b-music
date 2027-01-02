@@ -98,9 +98,66 @@ nlohmann::json parse_relaxed_json(std::string_view raw) {
   return nlohmann::json::parse(normalized, nullptr, false);
 }
 
-bool is_valid_kuwo_audio_url(std::string_view u) noexcept {
-  return u.starts_with("http") &&
-         u.find("other-er.kuwo.cn") == std::string_view::npos;
+bool kuwo_is_free_playable(const nlohmann::json &item) {
+  if (json_get_i64(item, "ONLINE", 1) == 0) {
+    return false;
+  }
+  const nlohmann::json *pay_info =
+      (item.contains("payInfo") && item["payInfo"].is_object())
+          ? &item["payInfo"]
+          : nullptr;
+  if (pay_info != nullptr &&
+      json_get_i64(*pay_info, "cannotOnlinePlay", 0) != 0) {
+    return false;
+  }
+  if (pay_info != nullptr && json_get_i64(*pay_info, "limitfree", 0) != 0) {
+    return true;
+  }
+  if (json_get_i64(item, "tpay", 0) != 0) {
+    return false;
+  }
+  if (pay_info == nullptr) {
+    return true;
+  }
+  if (json_get_i64(*pay_info, "listen_fragment", 0) != 0) {
+    return false;
+  }
+  if (pay_info->contains("feeType") && (*pay_info)["feeType"].is_object()) {
+    const auto &fee = (*pay_info)["feeType"];
+    if (json_get_i64(fee, "song", 0) != 0 ||
+        json_get_i64(fee, "album", 0) != 0 ||
+        json_get_i64(fee, "bookvip", 0) != 0) {
+      return false;
+    }
+  }
+  const std::string nplay = json_get_str(*pay_info, "nplay");
+  if (!nplay.empty()) {
+    const nlohmann::json *tag_idx = (pay_info->contains("paytagindex") &&
+                                     (*pay_info)["paytagindex"].is_object())
+                                        ? &(*pay_info)["paytagindex"]
+                                        : nullptr;
+    const auto tier_free = [&](const char *tag, std::int64_t fallback_idx) {
+      const std::int64_t idx = tag_idx != nullptr
+                                   ? json_get_i64(*tag_idx, tag, fallback_idx)
+                                   : fallback_idx;
+      return idx >= 0 && static_cast<std::size_t>(idx) < nplay.size() &&
+             nplay[static_cast<std::size_t>(idx)] == '0';
+    };
+    if (!tier_free("L", 0) && !tier_free("H", 1) && !tier_free("S", 2)) {
+      return false;
+    }
+  } else {
+    const std::string play = json_get_str(*pay_info, "play");
+    if (!play.empty()) {
+      const std::string_view mp3_bits =
+          play.size() >= 4 ? std::string_view(play).substr(1, 3)
+                           : std::string_view(play);
+      if (mp3_bits.find('0') == std::string_view::npos) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 std::string extract_url_token(std::string_view text) {
@@ -178,11 +235,12 @@ Result<std::string> kuwo_search(HttpClient &http, const MusicDetail &song) {
 
   std::vector<KuwoCandidate> candidates;
   for (const auto &item : *abslist) {
-    if (!item.is_object()) {
+    if (!item.is_object() || !kuwo_is_free_playable(item)) {
       continue;
     }
     KuwoCandidate cand{};
     cand.name = json_get_str(item, "SONGNAME");
+    cand.artist = json_get_str(item, "ARTIST");
     cand.rid = json_get_str(item, "MUSICRID");
     const std::string_view prefix = "MUSIC_";
     if (cand.rid.starts_with(prefix)) {
@@ -192,28 +250,29 @@ Result<std::string> kuwo_search(HttpClient &http, const MusicDetail &song) {
     if (raw_dur > 0) {
       cand.duration_ms = (raw_dur < 10000) ? (raw_dur * 1000) : raw_dur;
     }
-    if (!cand.rid.empty()) {
+    if (!cand.rid.empty() && !cand.name.empty()) {
       candidates.push_back(std::move(cand));
     }
   }
 
   if (candidates.empty()) {
-    return make_error(Errc::NotFound, "No valid Kuwo RID in search results");
+    return make_error(Errc::NotFound, "No playable Kuwo candidates found");
   }
 
-  const std::int64_t target_ms = (song.duration > 0 && song.duration < 10000)
-                                     ? (song.duration * 1000)
-                                     : song.duration;
-  const std::size_t check_limit = candidates.size() < 5 ? candidates.size() : 5;
-  if (target_ms > 0) {
-    for (std::size_t i = 0; i < check_limit; ++i) {
-      if (candidates[i].duration_ms > 0 &&
-          std::llabs(candidates[i].duration_ms - target_ms) < 5000) {
-        return candidates[i].rid;
+  MusicDetail target = song;
+  if (target.duration > 0 && target.duration < 10000) {
+    target.duration *= 1000;
+  }
+  for (const int rank : {0, 1}) {
+    for (const auto &cand : candidates) {
+      const BodianCandidate probe{0, cand.name, cand.artist,
+                                  cand.duration_ms > 0 ? cand.duration_ms : 0};
+      if (bodian_match_rank(target, probe) == rank) {
+        return cand.rid;
       }
     }
   }
-  return candidates.front().rid;
+  return make_error(Errc::NotFound, "No matching playable Kuwo candidate");
 }
 
 Result<std::string> kuwo_track(HttpClient &http, std::string_view rid) {
@@ -227,7 +286,7 @@ Result<std::string> kuwo_track(HttpClient &http, std::string_view rid) {
   auto resp = http.raw_request(HttpMethod::Get, url, {}, headers, false);
   if (resp && resp->status_code == 200) {
     const std::string direct = extract_url_token(resp->body);
-    if (is_valid_kuwo_audio_url(direct)) {
+    if (direct.starts_with("http")) {
       return direct;
     }
   }
@@ -241,7 +300,7 @@ Result<std::string> kuwo_track(HttpClient &http, std::string_view rid) {
     const auto v3_doc = nlohmann::json::parse(v3_resp->body, nullptr, false);
     if (!v3_doc.is_discarded() && v3_doc.is_object()) {
       const std::string resolved = json_get_str(v3_doc, "url");
-      if (is_valid_kuwo_audio_url(resolved)) {
+      if (resolved.starts_with("http")) {
         return resolved;
       }
     }
@@ -259,7 +318,7 @@ Result<std::string> kuwo_track(HttpClient &http, std::string_view rid) {
          std::isspace(static_cast<unsigned char>(trimmed.back())) != 0) {
     trimmed.pop_back();
   }
-  if (is_valid_kuwo_audio_url(trimmed)) {
+  if (trimmed.starts_with("http")) {
     return trimmed;
   }
   return make_error(Errc::NotFound, "Failed to resolve Kuwo track URL");
