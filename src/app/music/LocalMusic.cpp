@@ -965,38 +965,54 @@ namespace LocalMusic {
             lastIndexRevision = LocalIndex::revision();
             bool updated = false;
             size_t count = std::min(shownSongs.size(), shownPathKeys.size());
+            size_t write = 0;
+            bool keepSizes = shownSizes.size() >= count;
             for (size_t i = 0; i < count; i++) {
                 MusicSearch::Song& song = shownSongs[i];
-                if (song.file.empty()) {
-                    continue;
-                }
-                LocalIndex::EntryPtr entry = LocalIndex::findByPathKey(shownPathKeys[i]);
-                if (!entry) {
-                    continue;
-                }
-                MusicSearch::Song next = song;
-                if (entry->bound() && entry->cloud && entry->cloud->songId > 0) {
-                    next = entry->cloud->toSong();
-                    next.file = song.file;
-                    if (next.durationMs <= 0) {
-                        next.durationMs = entry->file.durationMs > 0 ? entry->file.durationMs : song.durationMs;
-                    }
-                } else if (entry->manuallyUnbound()) {
-                    next = songFromFileRecord(entry->file, 0);
-                    next.file = song.file;
-                    if (next.durationMs <= 0) {
-                        next.durationMs = song.durationMs;
-                    }
-                } else {
-                    continue;
-                }
-                if (next.id != song.id || next.name != song.name || next.artists != song.artists ||
-                    next.artistIds != song.artistIds || next.artistNames != song.artistNames ||
-                    next.translation != song.translation || next.album != song.album ||
-                    next.albumId != song.albumId || next.mvId != song.mvId || next.cover != song.cover ||
-                    next.durationMs != song.durationMs || next.vip != song.vip) {
-                    song = std::move(next);
+                LocalIndex::EntryPtr entry =
+                        song.file.empty() ? nullptr : LocalIndex::findByPathKey(shownPathKeys[i]);
+                if (entry && !entry->file.available) {
                     updated = true;
+                    continue;
+                }
+                if (entry) {
+                    MusicSearch::Song next = song;
+                    if (entry->bound() && entry->cloud && entry->cloud->songId > 0) {
+                        next = entry->cloud->toSong();
+                        next.file = song.file;
+                        if (next.durationMs <= 0) {
+                            next.durationMs = entry->file.durationMs > 0 ? entry->file.durationMs : song.durationMs;
+                        }
+                    } else if (entry->manuallyUnbound()) {
+                        next = songFromFileRecord(entry->file, 0);
+                        next.file = song.file;
+                        if (next.durationMs <= 0) {
+                            next.durationMs = song.durationMs;
+                        }
+                    }
+                    if (next.id != song.id || next.name != song.name || next.artists != song.artists ||
+                        next.artistIds != song.artistIds || next.artistNames != song.artistNames ||
+                        next.translation != song.translation || next.album != song.album ||
+                        next.albumId != song.albumId || next.mvId != song.mvId || next.cover != song.cover ||
+                        next.durationMs != song.durationMs || next.vip != song.vip) {
+                        song = std::move(next);
+                        updated = true;
+                    }
+                }
+                if (write != i) {
+                    shownSongs[write] = std::move(shownSongs[i]);
+                    shownPathKeys[write] = std::move(shownPathKeys[i]);
+                    if (keepSizes) {
+                        shownSizes[write] = shownSizes[i];
+                    }
+                }
+                write++;
+            }
+            if (write < count) {
+                shownSongs.resize(write);
+                shownPathKeys.resize(write);
+                if (keepSizes) {
+                    shownSizes.resize(write);
                 }
             }
             return updated;
