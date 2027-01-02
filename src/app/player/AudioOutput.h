@@ -31,6 +31,9 @@ namespace AudioOutput {
     void attach(std::shared_ptr<MediaSession> session);
     void detach(const MediaSession* session);
     void setVolume(float volume);
+    void startFadeOut(double seconds);
+    void cancelFadeOut();
+    bool fadeOutDone();
     void setFade(bool enabled);
     void setBalance(bool enabled);
     void setEffect(std::shared_ptr<const b_music_base_ncm::audio::EffectPreset> preset);
