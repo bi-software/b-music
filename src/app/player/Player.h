@@ -124,4 +124,5 @@ namespace Player {
     void setLocalHijackReport(bool value);
     bool hijacked();
     const std::string& activeLocalPath();
+    void releaseLocalFiles(const std::vector<std::string>& paths);
 }

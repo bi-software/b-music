@@ -14,6 +14,7 @@
 #include "ui/imgui/panel/UiState.h"
 #include "ui/imgui/panel/UiTheme.h"
 #include "ui/imgui/panel/UiWidgets.h"
+#include "ui/imgui/screens/music/MusicMenus.h"
 #include "ui/imgui/screens/music/MusicRows.h"
 #include "ui/imgui/screens/shell/MainWindow.h"
 #include "ui/imgui/screens/shell/Page.h"
@@ -261,7 +262,7 @@ namespace DownloadsPage {
             if (busy(task)) {
                 buttons.push_back({Icon::CLOSE, "取消"});
             } else if (task.state == State::Done) {
-                buttons.push_back({Icon::CLOSE, "从列表移除"});
+                buttons.push_back({Icon::TRASH, "删除"});
                 buttons.push_back({Icon::FOLDER_OPEN, "在文件夹中显示"});
                 buttons.push_back({Icon::PLAY, "播放"});
             } else {
@@ -291,7 +292,10 @@ namespace DownloadsPage {
                 buttonX -= BUTTON;
                 if (square(id + "#b" + std::to_string(i), buttons[i].first, buttons[i].second, buttonX,
                            y + (ROW_H - BUTTON) * 0.5f, blocked)) {
-                    if (buttons[i].first == Icon::CLOSE) {
+                    if (buttons[i].first == Icon::TRASH) {
+                        MusicMenus::downloadRemove(task.id, buttonX + BUTTON - 148.0f,
+                                                   y + (ROW_H + BUTTON) * 0.5f + 4.0f);
+                    } else if (buttons[i].first == Icon::CLOSE) {
                         if (busy(task)) {
                             Downloads::cancel(task.id);
                         } else {
@@ -306,6 +310,10 @@ namespace DownloadsPage {
                     }
                 }
                 buttonX -= 4.0f;
+            }
+            if (hovered && NewUi::rightClick && finishedIndex >= 0 && (size_t) finishedIndex < finished.size()) {
+                NewUi::rightClick = false;
+                MusicMenus::downloadSong(finished[(size_t) finishedIndex], task.id, NewUi::mouseX, NewUi::mouseY);
             }
             float textX = x + PAD + COVER + 12.0f;
             float statusW = std::min(260.0f, std::max(140.0f, w * 0.3f));

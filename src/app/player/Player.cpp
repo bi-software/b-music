@@ -3240,4 +3240,73 @@ namespace Player {
         }
         return EMPTY;
     }
+
+    void releaseLocalFiles(const std::vector<std::string>& paths) {
+        std::unordered_set<std::string> targets;
+        for (const std::string& path : paths) {
+            if (!path.empty()) {
+                std::string key = LocalDatabase::normalizePathKey(path);
+                if (!key.empty()) {
+                    targets.insert(std::move(key));
+                }
+            }
+        }
+        if (targets.empty()) {
+            return;
+        }
+        auto matches = [&](const std::string& path) {
+            return !path.empty() && targets.contains(LocalDatabase::normalizePathKey(path));
+        };
+        bool touchedSession = false;
+        if (matches(blend.localPath)) {
+            dropBlend(true);
+            blend.stage = Blend::Stage::Off;
+            blend.toId = 0;
+            resetBlendLocal();
+            ++blend.serial;
+            touchedSession = true;
+        } else if (fading) {
+            MediaSession::retire(std::move(fading));
+            fading.reset();
+            touchedSession = true;
+        }
+        bool activeMatched = matches(activeLocalPath());
+        bool wasPlaying = activeMatched && willPause();
+        double savedPos = activeMatched ? currentPosition() : 0.0;
+        if (activeMatched) {
+            release();
+            touchedSession = true;
+        }
+        auto scrubSongs = [&](std::vector<MusicSearch::Song>& songs) {
+            bool changed = false;
+            for (MusicSearch::Song& song : songs) {
+                if (song.id > 0 && matches(song.file)) {
+                    song.file.clear();
+                    changed = true;
+                }
+            }
+            return changed;
+        };
+        bool queueChanged = scrubSongs(list);
+        if (original) {
+            scrubSongs(original->songs);
+        }
+        if (parkedKept) {
+            scrubSongs(parked);
+        }
+        if (touchedSession) {
+            MediaSession::reap(true);
+        }
+        if (activeMatched) {
+            if (at < list.size() && list[at].id > 0) {
+                load(at, savedPos, wasPlaying, true);
+            } else {
+                status = list.empty() ? State::Idle : State::Paused;
+                resumeAt = 0.0;
+                saveQueue();
+            }
+        } else if (queueChanged) {
+            saveQueue();
+        }
+    }
 }

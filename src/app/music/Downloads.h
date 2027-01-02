@@ -43,8 +43,8 @@ namespace Downloads {
     void add(const std::vector<MusicSearch::Song>& songs);
     void cancel(std::uint64_t id);
     void retry(std::uint64_t id);
-    void remove(std::uint64_t id);
-    void removeRecords(const std::vector<std::uint64_t>& ids);
+    void remove(std::uint64_t id, bool deleteFile = false);
+    void removeRecords(const std::vector<std::uint64_t>& ids, bool deleteFiles = false);
     void clearFinished();
     bool downloaded(std::int64_t song);
     bool pending(std::int64_t song);
