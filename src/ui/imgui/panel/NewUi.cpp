@@ -103,6 +103,7 @@ namespace NewUi {
     int drawingWindow = -1;
     float popupAnchorX;
     float popupAnchorY;
+    float popupAnchorH;
     float popupWidth;
     float popupScroll;
     float popupScrollSmooth;
@@ -814,6 +815,11 @@ namespace NewUi {
     namespace {
         constexpr size_t POPUP_SEARCH_MIN = 12;
         constexpr float POPUP_SEARCH_H = 32.0f;
+        constexpr float POPUP_ROW_H = 32.0f;
+        constexpr float POPUP_PAD = 8.0f;
+        constexpr float POPUP_GAP = 4.0f;
+        constexpr float POPUP_MARGIN = 6.0f;
+        constexpr int POPUP_MIN_ROWS = 5;
         std::string popupFilter;
         bool popupSearchFocused = false;
 
@@ -839,7 +845,7 @@ namespace NewUi {
     }
 
     void openChoice(const std::shared_ptr<Choice>& choice, float anchorX, float anchorY, float width,
-                    const std::string& source) {
+                    const std::string& source, float anchorH) {
         bool same = popupOpen && choice->owner == popupOwner && source == popupSource;
         cancelColorEdit();
         if (same) {
@@ -875,6 +881,7 @@ namespace NewUi {
         popupMulti = choice->multi();
         popupAnchorX = anchorX;
         popupAnchorY = anchorY;
+        popupAnchorH = anchorH;
         popupWidth = width;
         popupOpenedFrame = frameCounter;
         popupOpenedPress = pressSerial;
@@ -1140,27 +1147,17 @@ namespace NewUi {
         int maxVisible = choice->visibleOptions();
         float lx = limitX();
         float ly = limitY();
-        bool fromMenu = popupSource.starts_with("menu#");
-        bool flippedUp = false;
         float searchH = search ? POPUP_SEARCH_H : 0.0f;
-        constexpr float TRIGGER_H = 23.0f;
-        constexpr float TRIGGER_GAP = 4.0f;
-        float topLimit = popupAnchorY < 48.0f ? 6.0f : 48.0f;
-        float bottomLimit = ly - 12.0f;
-        float belowY = popupAnchorY + TRIGGER_H + TRIGGER_GAP;
-        if (!fromMenu && ly > 0.0f) {
-            float wantedH = std::min(total, maxVisible) * 32.0f + 8.0f + searchH;
-            float roomBelow = bottomLimit - belowY;
-            float roomAbove = popupAnchorY - TRIGGER_GAP - topLimit;
-            float minBelowH = std::min(wantedH, 5.0f * 32.0f + 8.0f + searchH);
-            if (roomBelow >= minBelowH || roomBelow >= roomAbove) {
-                int fitRows = std::max(1, (int) ((roomBelow - 8.0f - searchH) / 32.0f));
-                maxVisible = std::min(maxVisible, fitRows);
-            } else {
-                flippedUp = true;
-                int fitRows = std::max(1, (int) ((roomAbove - 8.0f - searchH) / 32.0f));
-                maxVisible = std::min(maxVisible, fitRows);
-            }
+        bool hasField = popupAnchorH > 0.0f;
+        bool flippedUp = false;
+        float belowY = popupAnchorY + popupAnchorH + POPUP_GAP;
+        if (hasField && ly > 0.0f) {
+            float chromeH = POPUP_PAD + searchH + POPUP_MARGIN;
+            int rowsBelow = (int) ((ly - belowY - chromeH) / POPUP_ROW_H);
+            int rowsAbove = (int) ((popupAnchorY - POPUP_GAP - chromeH) / POPUP_ROW_H);
+            int minRows = std::min({total, maxVisible, POPUP_MIN_ROWS});
+            flippedUp = rowsBelow < minRows && rowsAbove > rowsBelow;
+            maxVisible = std::clamp(flippedUp ? rowsAbove : rowsBelow, 1, maxVisible);
         }
         float controlW = choice->controlWidth();
         bool scrollable = count > maxVisible;
@@ -1226,11 +1223,11 @@ namespace NewUi {
         float sizeX = std::max(popupWidth,
                                widest + textIndent + 20 + (total > maxVisible ? 12 : 0) +
                                        (choice->reorderable() ? 24 : 0) + (controlW > 0.0f ? controlW + 16.0f : 0.0f));
-        float fullH = std::min(total, maxVisible) * 32.0f + 8.0f + searchH;
-        float fitH = std::min(std::max(count, 1), maxVisible) * 32.0f + 8.0f + searchH;
+        float fullH = std::min(total, maxVisible) * POPUP_ROW_H + POPUP_PAD + searchH;
+        float fitH = std::min(std::max(count, 1), maxVisible) * POPUP_ROW_H + POPUP_PAD + searchH;
         float sizeY = search ? UiState::motionFrom("popup#height", fitH, 22.0f, fitH) : fullH;
-        float viewH = sizeY - 8.0f - searchH;
-        float contentH = count * 32.0f;
+        float viewH = sizeY - POPUP_PAD - searchH;
+        float contentH = count * POPUP_ROW_H;
         if (!scrollable) {
             popupScroll = 0;
         }
@@ -1238,15 +1235,15 @@ namespace NewUi {
         popupScrollSmooth = UiRender::clamp(UiRender::approach(popupScrollSmooth, popupScroll, 18.0f), 0,
                                             std::max(0.0f, contentH - viewH));
         float px = popupAnchorX;
-        float py = popupAnchorY + (23.0f - sizeY) * 0.5f;
-        if (!fromMenu) {
+        float py = popupAnchorY - sizeY * 0.5f;
+        if (hasField) {
             if (sizeX > popupWidth && popupAnchorX + popupWidth > lx * 0.5f) {
                 px = popupAnchorX + popupWidth - sizeX;
             }
-            py = flippedUp ? (popupAnchorY - sizeY - TRIGGER_GAP) : belowY;
+            py = flippedUp ? (popupAnchorY - sizeY - POPUP_GAP) : belowY;
         }
-        px = UiRender::clamp(px, 6.0f, std::max(6.0f, lx - sizeX - 6.0f));
-        py = UiRender::clamp(py, topLimit, std::max(topLimit, ly - sizeY - 6.0f));
+        px = UiRender::clamp(px, POPUP_MARGIN, std::max(POPUP_MARGIN, lx - sizeX - POPUP_MARGIN));
+        py = UiRender::clamp(py, POPUP_MARGIN, std::max(POPUP_MARGIN, ly - sizeY - POPUP_MARGIN));
 
         float eased = 1.0f - (float) std::pow(1.0f - open, 3.0);
         float savedAlpha = UiRender::alphaMul;
@@ -1259,7 +1256,7 @@ namespace NewUi {
         UiRender::pivotX = (px + sizeX * 0.5f) * UiRender::uiScale;
         UiRender::pivotY = (flippedUp ? (py + sizeY) : py) * UiRender::uiScale;
         float pixel = UiRender::pixelScale();
-        float slide = fromMenu ? 8.0f : (flippedUp ? 6.0f : -6.0f);
+        float slide = !hasField ? 8.0f : (flippedUp ? 6.0f : -6.0f);
         UiRender::offsetY = savedOffsetY + std::round((1.0f - eased) * slide * UiRender::uiScale * pixel) / pixel;
 
         UiWidgets::GlassScope glass(overlayGlass);
