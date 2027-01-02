@@ -15,6 +15,8 @@ namespace AudioPulse {
         constexpr float EDGES[BANDS + 1] = {40.0f, 130.0f, 400.0f, 1300.0f, 4000.0f, 12000.0f};
         constexpr float FLUX_LOW = 30.0f;
         constexpr float FLUX_HIGH = 8000.0f;
+        constexpr float SPEC_LOW = 35.0f;
+        constexpr float SPEC_HIGH = 12000.0f;
         constexpr float FLUX_BASS = 200.0f;
         constexpr float FLUX_BASS_WEIGHT = 1.6f;
         constexpr float FLUX_GAIN = 100.0f;
@@ -55,7 +57,9 @@ namespace AudioPulse {
         float history[HISTORY];
         int historyAt = 0;
         int historyCount = 0;
-        float peaks[BANDS];
+        float peaks[BANDS] = {};
+        float spectrumPeaks[SPECTRUM] = {};
+        float spectrumGlobalPeak = 0.0f;
         float levelPeak = 0.0f;
         float fluxBefore = 0.0f;
         float fluxLast = 0.0f;
@@ -79,7 +83,8 @@ namespace AudioPulse {
         std::atomic<bool> clearWanted{false};
         std::atomic<float> outLevel{0.0f};
         std::atomic<float> outLoudness{0.0f};
-        std::atomic<float> outBands[BANDS];
+        std::atomic<float> outBands[BANDS]{};
+        std::atomic<float> outSpectrum[SPECTRUM]{};
         std::atomic<float> outStrength{0.0f};
         std::atomic<std::uint32_t> outBeats{0};
 
@@ -126,6 +131,8 @@ namespace AudioPulse {
             doubts = 0;
             std::fill(std::begin(earlier), std::end(earlier), 0.0f);
             std::fill(std::begin(peaks), std::end(peaks), 0.0f);
+            std::fill(std::begin(spectrumPeaks), std::end(spectrumPeaks), 0.0f);
+            spectrumGlobalPeak = 0.0f;
             std::fill(std::begin(buffer), std::end(buffer), 0.0f);
         }
 
@@ -287,6 +294,24 @@ namespace AudioPulse {
                 float value = amp < PEAK_FLOOR * 0.2f ? 0.0f : amp / std::max(peaks[i], PEAK_FLOOR);
                 outBands[i] = std::pow(std::clamp(value, 0.0f, 1.0f), CURVE);
             }
+            float specRatio = std::pow(SPEC_HIGH / SPEC_LOW, 1.0f / (float) SPECTRUM);
+            float specLow = SPEC_LOW;
+            float rawSpec[SPECTRUM];
+            float frameMax = 0.0f;
+            for (int j = 0; j < SPECTRUM; j++) {
+                float specHigh = specLow * specRatio;
+                float amp = bandAmp(specLow, specHigh, binHz);
+                rawSpec[j] = amp;
+                frameMax = std::max(frameMax, amp);
+                specLow = specHigh;
+            }
+            spectrumGlobalPeak = std::max(frameMax, spectrumGlobalPeak * decay);
+            for (int j = 0; j < SPECTRUM; j++) {
+                spectrumPeaks[j] = std::max(rawSpec[j], spectrumPeaks[j] * decay);
+                float denom = std::max(spectrumPeaks[j] * 0.58f + spectrumGlobalPeak * 0.42f, PEAK_FLOOR);
+                float val = rawSpec[j] < PEAK_FLOOR * 0.25f ? 0.0f : std::clamp(rawSpec[j] / denom, 0.0f, 1.0f);
+                outSpectrum[j] = val;
+            }
             float loud = std::sqrt(square / (float) SIZE);
             levelPeak = std::max(loud, levelPeak * decay);
             outLoudness = loud;
@@ -396,6 +421,9 @@ namespace AudioPulse {
             for (std::atomic<float>& band : outBands) {
                 band = 0.0f;
             }
+            for (std::atomic<float>& bin : outSpectrum) {
+                bin = 0.0f;
+            }
         }
 
         Frame read() {
@@ -403,6 +431,9 @@ namespace AudioPulse {
             frame.level = outLevel;
             for (int i = 0; i < BANDS; i++) {
                 frame.bands[i] = outBands[i];
+            }
+            for (int i = 0; i < SPECTRUM; i++) {
+                frame.spectrum[i] = outSpectrum[i];
             }
             frame.strength = outStrength;
             frame.beats = outBeats;

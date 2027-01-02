@@ -6,10 +6,12 @@
 namespace AudioPulse {
 
     constexpr int BANDS = 5;
+    constexpr int SPECTRUM = 24;
 
     struct Frame {
         float level = 0.0f;
         float bands[BANDS] = {};
+        float spectrum[SPECTRUM] = {};
         float strength = 0.0f;
         std::uint32_t beats = 0;
         float tempo = 0.0f;

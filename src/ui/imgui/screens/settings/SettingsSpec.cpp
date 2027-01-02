@@ -3,6 +3,7 @@
 
 #include "ui/imgui/panel/Icon.h"
 #include "ui/imgui/panel/UiRender.h"
+#include "ui/imgui/panel/UiTheme.h"
 #include "ui/imgui/screens/shell/MainWindow.h"
 #include "ui/imgui/screens/shell/Page.h"
 
@@ -20,6 +21,18 @@ namespace SettingsScreen::spec {
                 case RowKind::Action: return 3;
                 default: return 1;
             }
+        }
+
+        float heightOf(const Row& row) {
+            return row.height > 0.0f ? row.height : ::Page::ROW_H;
+        }
+
+        float rowsHeight(const std::vector<Row>& rows) {
+            float total = 0.0f;
+            for (const Row& row : rows) {
+                total += heightOf(row);
+            }
+            return total;
         }
     }
 
@@ -127,12 +140,14 @@ namespace SettingsScreen::spec {
     }
 
     Row Row::custom(std::string id, std::string label, std::string keywords,
-                    std::function<void(float y, bool blocked)> draw, RowKind kind, std::function<bool()> visible) {
+                    std::function<void(float y, bool blocked)> draw, RowKind kind, std::function<bool()> visible,
+                    float height) {
         Row row;
         row.id = std::move(id);
         row.label = std::move(label);
         row.keywords = std::move(keywords);
         row.kind = kind;
+        row.height = height;
         row.visible = std::move(visible);
         row.draw = std::move(draw);
         return row;
@@ -175,7 +190,7 @@ namespace SettingsScreen::spec {
             } else if (row.draw) {
                 row.draw(y, blocked);
             }
-            y += ::Page::ROW_H;
+            y += heightOf(row);
         }
     }
 
@@ -227,9 +242,11 @@ namespace SettingsScreen::spec {
             item.group = std::move(group);
             if (item.group.custom) {
                 item.count = item.group.customCount ? item.group.customCount() : 0;
+                item.bodyH = (float) item.count * ::Page::ROW_H;
             } else {
                 item.rows = visibleRows(item.group);
                 item.count = (int) item.rows.size();
+                item.bodyH = rowsHeight(item.rows);
             }
             if (item.count <= 0) {
                 continue;
@@ -238,8 +255,7 @@ namespace SettingsScreen::spec {
                 prepared.height += ::Page::GAP;
             }
             prepared.offsets.emplace_back(item.group.id, prepared.height);
-            prepared.height += (!item.group.caption.empty() ? ::Page::CAPTION_H : 0.0f) +
-                    (float) item.count * ::Page::ROW_H;
+            prepared.height += (!item.group.caption.empty() ? ::Page::CAPTION_H : 0.0f) + item.bodyH;
             prepared.items.push_back(std::move(item));
         }
         return prepared;
@@ -251,13 +267,22 @@ namespace SettingsScreen::spec {
                 ::Page::caption(item.group.caption, y);
                 y += ::Page::CAPTION_H;
             }
-            ::Page::card(y, item.count);
             if (item.group.custom) {
+                ::Page::card(y, item.count);
                 item.group.custom(y, blocked);
             } else {
+                float cardX = ::Page::columnLeft();
+                float cardW = ::Page::columnWidth();
+                ::Page::card(cardX, y, cardW, item.bodyH);
+                float divY = y;
+                for (size_t i = 0; i + 1 < item.rows.size(); i++) {
+                    divY += heightOf(item.rows[i]);
+                    UiRender::hLine(cardX + 14.0f, cardX + cardW - 14.0f, divY,
+                                    UiTheme::rowDivider(UiTheme::outlineSoft()));
+                }
                 renderRows(item.rows, y, blocked);
             }
-            y += (float) item.count * ::Page::ROW_H + ::Page::GAP;
+            y += item.bodyH + ::Page::GAP;
         }
     }
 
