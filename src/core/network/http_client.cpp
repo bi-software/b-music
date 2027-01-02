@@ -140,7 +140,6 @@ bool is_write_api(std::string_view path) {
       "/api/cloud/user/song/match",
       "/api/djradio/sub",
       "/api/djradio/unsub",
-      "/api/feedback/client/log",
       "/api/feedback/weblog",
       "/api/listen/together/end/v2",
       "/api/listen/together/heartbeat",
