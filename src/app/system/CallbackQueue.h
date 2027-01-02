@@ -38,7 +38,7 @@ public:
         for (Callback& next : ready) {
             next();
         }
-        if (!more) {
+        if (!more && !ready.empty()) {
             std::lock_guard<std::mutex> guard(lock);
             more = !pending.empty();
         }

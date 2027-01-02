@@ -244,19 +244,10 @@ namespace ShelfPages {
         float bottom = MainWindow::contentBottom();
         const Shelf::Recent& recent = Shelf::recent();
         static std::vector<MusicSearch::Song> songs;
-        static size_t cachedCount = 0;
-        static std::int64_t cachedFirstId = -1;
-        static std::int64_t cachedFirstAt = -1;
-        static std::int64_t cachedLastId = -1;
+        static int cachedRev = -1;
         size_t count = recent.items.size();
-        std::int64_t firstId = count > 0 ? recent.items.front().song.id : 0;
-        std::int64_t firstAt = count > 0 ? recent.items.front().playedAt : 0;
-        std::int64_t lastId = count > 0 ? recent.items.back().song.id : 0;
-        if (count != cachedCount || firstId != cachedFirstId || firstAt != cachedFirstAt || lastId != cachedLastId) {
-            cachedCount = count;
-            cachedFirstId = firstId;
-            cachedFirstAt = firstAt;
-            cachedLastId = lastId;
+        if (cachedRev != Shelf::recentRevision()) {
+            cachedRev = Shelf::recentRevision();
             songs.clear();
             songs.reserve(count);
             for (const Shelf::Played& played : recent.items) {
@@ -330,18 +321,10 @@ namespace ShelfPages {
         float bottom = MainWindow::contentBottom();
         const Shelf::Cloud& cloud = Shelf::cloud();
         static std::vector<MusicSearch::Song> songs;
-        static size_t cachedCount = 0;
-        static std::int64_t cachedFirstId = -1;
-        static std::int64_t cachedLastId = -1;
-        static std::int64_t cachedUsed = -1;
+        static int cachedRev = -1;
         size_t count = cloud.items.size();
-        std::int64_t firstId = count > 0 ? cloud.items.front().cloudId : 0;
-        std::int64_t lastId = count > 0 ? cloud.items.back().cloudId : 0;
-        if (count != cachedCount || firstId != cachedFirstId || lastId != cachedLastId || cloud.used != cachedUsed) {
-            cachedCount = count;
-            cachedFirstId = firstId;
-            cachedLastId = lastId;
-            cachedUsed = cloud.used;
+        if (cachedRev != Shelf::cloudRevision()) {
+            cachedRev = Shelf::cloudRevision();
             songs.clear();
             songs.reserve(count);
             for (const Shelf::Stored& stored : cloud.items) {

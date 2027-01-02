@@ -356,7 +356,8 @@ namespace {
     void paceSwap(std::chrono::steady_clock::time_point swappedAt,
                   std::chrono::steady_clock::time_point& lastSwap,
                   int& fastSwaps,
-                  double frameMs) {
+                  double frameMs,
+                  bool sighted) {
         double gap = std::chrono::duration<double, std::milli>(swappedAt - lastSwap).count();
         if (gap < frameMs * 0.65) {
             fastSwaps++;
@@ -364,7 +365,9 @@ namespace {
             fastSwaps = 0;
         }
         if (fastSwaps >= 2) {
-            DwmFlush();
+            if (sighted) {
+                DwmFlush();
+            }
             if (sinceMs(lastSwap) < frameMs * 0.65) {
                 sleepUntil(lastSwap, frameMs);
             }
@@ -1076,7 +1079,7 @@ namespace ImGuiApp {
                                std::chrono::duration<double, std::milli>(mainGap));
             if (full || needsLyricsFrame()) {
                 wasIdle = false;
-                paceSwap(swappedAt, lastSwap, fastSwaps, frameMs);
+                paceSwap(swappedAt, lastSwap, fastSwaps, frameMs, sighted);
             } else {
                 wasIdle = true;
                 double leadMs = themeMs > frameMs * 1.25 ? std::max(frameMs, themeMs - frameMs * 0.5) : themeMs;

@@ -2319,6 +2319,7 @@ namespace Player {
         AudioOutput::setSpeed(playbackSpeed);
         AudioOutput::setBalance(balanceEnabled);
         AudioOutput::setDevice(outputName);
+        AudioOutput::warmDevices();
         applyVolume();
         restoreQueue();
         if (special(playMode)) {
@@ -3235,6 +3236,10 @@ namespace Player {
 
     std::vector<std::string> outputDevices() {
         return AudioOutput::devices();
+    }
+
+    bool outputDevicesRefreshing() {
+        return AudioOutput::devicesRefreshing();
     }
 
     const std::string& outputDevice() {

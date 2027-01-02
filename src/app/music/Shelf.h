@@ -62,9 +62,11 @@ namespace Shelf {
     void refreshCollection();
 
     const Recent& recent();
+    int recentRevision();
     void refreshRecent();
     void notifyPlayed();
     const Cloud& cloud();
+    int cloudRevision();
     void moreCloud();
     void refreshCloud();
     void upload(const std::vector<std::filesystem::path>& files);

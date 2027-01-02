@@ -18,9 +18,11 @@ namespace Shelf {
         constexpr int COLLECTION_PAGE = 30;
 
         Recent recentState;
+        int recentRev = 0;
         bool recentDirty = false;
         std::chrono::steady_clock::time_point recentRefreshAt{};
         Cloud cloudState;
+        int cloudRev = 0;
         Paged<MusicSearch::Album> albumState;
         Paged<MusicSearch::Artist> artistState;
         Paged<MusicSearch::Mv> mvState;
@@ -205,7 +207,12 @@ namespace Shelf {
                         }
                     }
                     recentState.loaded = true;
+                    ++recentRev;
                 });
+    }
+
+    int recentRevision() {
+        return recentRev;
     }
 
     const Cloud& cloud() {
@@ -213,6 +220,10 @@ namespace Shelf {
             moreCloud();
         }
         return cloudState;
+    }
+
+    int cloudRevision() {
+        return cloudRev;
     }
 
     void moreCloud() {
@@ -244,11 +255,13 @@ namespace Shelf {
                     cloudState.capacity = result->max_size;
                     cloudState.offset = offset + (int) result->songs.size();
                     cloudState.more = result->has_more && !result->songs.empty();
+                    ++cloudRev;
                 });
     }
 
     void refreshCloud() {
         ++generation;
+        ++cloudRev;
         int uploading = cloudState.uploading;
         cloudState = Cloud();
         cloudState.uploading = uploading;
@@ -338,6 +351,7 @@ namespace Shelf {
                             cloudState.offset = std::max(0, cloudState.offset - 1);
                             return true;
                         });
+                        ++cloudRev;
                     }
                     Notices::add(Notices::Kind::Done, "已从网盘删除", 2000);
                 });
@@ -350,6 +364,8 @@ namespace Shelf {
 
     void clear() {
         ++generation;
+        ++recentRev;
+        ++cloudRev;
         recentDirty = false;
         recentState = Recent();
         cloudState = Cloud();
