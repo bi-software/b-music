@@ -102,6 +102,7 @@ namespace Player {
     bool volumeBalance();
     void setVolumeBalance(bool value);
     std::vector<std::string> outputDevices();
+    bool outputDevicesRefreshing();
     const std::string& outputDevice();
     void setOutputDevice(const std::string& name);
     void remember();

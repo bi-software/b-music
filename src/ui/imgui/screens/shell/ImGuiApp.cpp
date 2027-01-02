@@ -73,7 +73,7 @@ namespace {
 
     constexpr double BACKGROUND_FRAME_MS = 1000.0 / 30.0;
     constexpr double IDLE_FRAME_MS = 100.0;
-    constexpr double INPUT_GRACE_MS = 600.0;
+    constexpr double INPUT_GRACE_MS = 1200.0;
     constexpr double SIGHT_CHECK_MS = 250.0;
     constexpr UINT TRAY_MESSAGE = WM_APP + 71;
     constexpr UINT TRAY_ID = 1;
@@ -321,6 +321,14 @@ namespace {
         }
     }
 
+    void idleInputUntil(std::chrono::steady_clock::time_point started, double frameMs) {
+        double wait = frameMs - sinceMs(started);
+        if (wait >= 1.0) {
+            constexpr DWORD WAKE_MASK = (QS_INPUT & ~QS_RAWINPUT) | QS_HOTKEY;
+            MsgWaitForMultipleObjectsEx(0, nullptr, (DWORD) wait, WAKE_MASK, MWMO_INPUTAVAILABLE);
+        }
+    }
+
     void sleepUntil(std::chrono::steady_clock::time_point started, double frameMs) {
         double wait = frameMs - sinceMs(started);
         if (wait < 0.5) {
@@ -342,6 +350,30 @@ namespace {
     void holdUntil(std::chrono::steady_clock::time_point started, double frameMs) {
         if (sinceMs(started) < frameMs * 0.75) {
             sleepUntil(started, frameMs - 0.3);
+        }
+    }
+
+    void paceSwap(std::chrono::steady_clock::time_point swappedAt,
+                  std::chrono::steady_clock::time_point& lastSwap,
+                  int& fastSwaps,
+                  double frameMs,
+                  bool sighted) {
+        double gap = std::chrono::duration<double, std::milli>(swappedAt - lastSwap).count();
+        if (gap < frameMs * 0.65) {
+            fastSwaps++;
+        } else {
+            fastSwaps = 0;
+        }
+        if (fastSwaps >= 2) {
+            if (sighted) {
+                DwmFlush();
+            }
+            if (sinceMs(lastSwap) < frameMs * 0.65) {
+                sleepUntil(lastSwap, frameMs);
+            }
+            lastSwap = std::chrono::steady_clock::now();
+        } else {
+            lastSwap = swappedAt;
         }
     }
 
@@ -432,6 +464,11 @@ namespace {
         if (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f || io.MouseWheel != 0.0f || io.MouseWheelH != 0.0f ||
             io.InputQueueCharacters.Size > 0) {
             return true;
+        }
+        for (int button = 0; button < ImGuiMouseButton_COUNT; button++) {
+            if (io.MouseClicked[button] || io.MouseReleased[button] || io.MouseDown[button]) {
+                return true;
+            }
         }
         for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; key++) {
             if (ImGui::IsKeyDown((ImGuiKey) key)) {
@@ -544,6 +581,10 @@ namespace ImGuiApp {
         double frameMs = refreshMs(window.hwnd);
         int framesSinceRefresh = 0;
         bool sighted = true;
+        bool wasIdle = false;
+        auto lastSwap = std::chrono::steady_clock::now();
+        auto swappedAt = lastSwap;
+        int fastSwaps = 0;
         auto lastSight = std::chrono::steady_clock::now();
         WindowIcons icons;
         icons.follow(window);
@@ -787,6 +828,13 @@ namespace ImGuiApp {
             ImGui::NewFrame();
             UiState::beginFrame();
             if (interacted() || MusicDrop::active() || PopupMenu::active()) {
+                if (wasIdle) {
+                    ImGuiIO& io = ImGui::GetIO();
+                    float targetDt = (float) (frameMs / 1000.0);
+                    if (io.DeltaTime > targetDt) {
+                        io.DeltaTime = targetDt;
+                    }
+                }
                 lastInput = std::chrono::steady_clock::now();
             }
             Services::poll();
@@ -829,6 +877,7 @@ namespace ImGuiApp {
             glClear(GL_COLOR_BUFFER_BIT);
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
             window.swap();
+            swappedAt = std::chrono::steady_clock::now();
             if (window.preparingResize()) {
                 return;
             }
@@ -1029,13 +1078,29 @@ namespace ImGuiApp {
                     std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                                std::chrono::duration<double, std::milli>(mainGap));
             if (full || needsLyricsFrame()) {
-                holdUntil(started, frameMs);
-            } else if (themeMs > 0.0) {
-                sleepUntil(started, themeMs);
+                wasIdle = false;
+                paceSwap(swappedAt, lastSwap, fastSwaps, frameMs, sighted);
             } else {
-                sleepUntil(started, BACKGROUND_FRAME_MS);
-                if (!lively) {
-                    idleUntil(started, IDLE_FRAME_MS);
+                wasIdle = true;
+                double leadMs = themeMs > frameMs * 1.25 ? std::max(frameMs, themeMs - frameMs * 0.5) : themeMs;
+                lastSwap = swappedAt;
+                fastSwaps = 0;
+                if (themeMs > 0.0) {
+                    if (focused) {
+                        idleInputUntil(swappedAt, leadMs);
+                    } else {
+                        sleepUntil(swappedAt, leadMs);
+                    }
+                } else if (focused) {
+                    idleInputUntil(swappedAt, IDLE_FRAME_MS);
+                } else {
+                    double bgLeadMs = BACKGROUND_FRAME_MS > frameMs * 1.25
+                            ? std::max(frameMs, BACKGROUND_FRAME_MS - frameMs * 0.5)
+                            : BACKGROUND_FRAME_MS;
+                    sleepUntil(swappedAt, bgLeadMs);
+                    if (!lively) {
+                        idleUntil(swappedAt, IDLE_FRAME_MS);
+                    }
                 }
             }
         }

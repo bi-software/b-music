@@ -370,7 +370,8 @@ namespace SettingsScreen::detail {
             select(TOOLS_ID, choice, y, blocked, width);
             if (openTools && UiOverlays::isEmpty()) {
                 openTools = false;
-                NewUi::openChoice(choice, Page::controlRight() - width, y + Page::FIELD_Y, width, TOOLS_ID);
+                NewUi::openChoice(choice, Page::controlRight() - width, y + Page::FIELD_Y, width, TOOLS_ID,
+                                  Page::FIELD_H);
             }
         }
 
@@ -379,7 +380,8 @@ namespace SettingsScreen::detail {
             select(LYRICS_TOOLS_ID, choice, y, blocked, width);
             if (openLyricsTools && UiOverlays::isEmpty()) {
                 openLyricsTools = false;
-                NewUi::openChoice(choice, Page::controlRight() - width, y + Page::FIELD_Y, width, LYRICS_TOOLS_ID);
+                NewUi::openChoice(choice, Page::controlRight() - width, y + Page::FIELD_Y, width, LYRICS_TOOLS_ID,
+                                  Page::FIELD_H);
             }
         }
 

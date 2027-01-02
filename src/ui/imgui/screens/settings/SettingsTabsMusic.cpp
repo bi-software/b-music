@@ -9,6 +9,7 @@
 #include "ui/imgui/panel/NewUi.h"
 #include "ui/imgui/panel/UiFont.h"
 #include "ui/imgui/panel/UiRender.h"
+#include "ui/imgui/panel/UiState.h"
 #include "ui/imgui/panel/UiTheme.h"
 #include "ui/imgui/panel/UiWidgets.h"
 #include "ui/imgui/screens/lyrics/LyricsAppearance.h"
@@ -268,16 +269,28 @@ namespace SettingsScreen::detail {
                              Row::select(
                                      "settings#output", "输出设备",
                                      [] {
-                                         std::vector<std::pair<std::string, std::string>> outputs = {
-                                                 {std::string(), "系统默认"}};
-                                         for (const std::string& name : Player::outputDevices()) {
-                                             outputs.emplace_back(name, name);
-                                         }
-                                         std::string active = Player::outputDevice();
-                                         return ModeBinding::mapped<std::string>(
-                                                 "settings#output", [] { return Player::outputDevice(); },
-                                                 [](const std::string& name) { Player::setOutputDevice(name); },
-                                                 std::move(outputs), active.empty() ? "系统默认" : active);
+                                         return std::make_shared<ModeBinding>(
+                                                 "settings#output",
+                                                 [] {
+                                                     const std::string& active = Player::outputDevice();
+                                                     return active.empty() ? std::string("系统默认") : active;
+                                                 },
+                                                 [](const std::string& picked) {
+                                                     Player::setOutputDevice(picked == "系统默认" ? std::string()
+                                                                                                  : picked);
+                                                 },
+                                                 [] {
+                                                     std::vector<std::string> outputs = {"系统默认"};
+                                                     for (const std::string& name : Player::outputDevices()) {
+                                                         if (name != "系统默认") {
+                                                             outputs.push_back(name);
+                                                         }
+                                                     }
+                                                     if (Player::outputDevicesRefreshing()) {
+                                                         UiState::keepAnimating();
+                                                     }
+                                                     return outputs;
+                                                 });
                                      },
                                      "音频 输出 声卡 扬声器 耳机 音质和设备 output device", DEVICE_W),
                              Row::toggle(

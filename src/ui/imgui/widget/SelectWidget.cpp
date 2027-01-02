@@ -26,7 +26,7 @@ bool SelectWidget::showing() const {
 
 void SelectWidget::open() {
     UiSound::request(UiSound::TICK);
-    NewUi::openChoice(choice, x, y, w, id);
+    NewUi::openChoice(choice, x, y, w, id, h);
 }
 
 void SelectWidget::paint() {
@@ -35,7 +35,7 @@ void SelectWidget::paint() {
         UiWidgets::subMode(id, right, y, h, value, hovered(), showing(), room);
         if (clicked()) {
             float cw = std::min(160.0f, UiWidgets::subModeWidth(value));
-            NewUi::openChoice(choice, right - cw, y + (h - 23) * 0.5f, std::max(cw, 120.0f), id);
+            NewUi::openChoice(choice, right - cw, y + (h - 23.0f) * 0.5f, std::max(cw, 120.0f), id, 23.0f);
         }
         return;
     }
@@ -45,6 +45,7 @@ void SelectWidget::paint() {
     } else if (showing()) {
         NewUi::popupAnchorX = x;
         NewUi::popupAnchorY = y;
+        NewUi::popupAnchorH = h;
         NewUi::popupWidth = w;
     }
     UiWidgets::select(id, x, y, w, choice->label(), isHovered, showing());

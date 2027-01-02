@@ -20,15 +20,29 @@ public:
     }
 
     // Take one batch so callbacks run outside the lock and may post or poll again.
-    void poll() {
+    bool poll(size_t maxCount = 0) {
         std::deque<Callback> ready;
+        bool more = false;
         {
             std::lock_guard<std::mutex> guard(lock);
-            ready.swap(pending);
+            if (maxCount == 0 || pending.size() <= maxCount) {
+                ready.swap(pending);
+            } else {
+                for (size_t i = 0; i < maxCount; i++) {
+                    ready.push_back(std::move(pending.front()));
+                    pending.pop_front();
+                }
+                more = !pending.empty();
+            }
         }
         for (Callback& next : ready) {
             next();
         }
+        if (!more && !ready.empty()) {
+            std::lock_guard<std::mutex> guard(lock);
+            more = !pending.empty();
+        }
+        return more;
     }
 
 private:

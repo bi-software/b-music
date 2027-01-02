@@ -26,6 +26,7 @@ namespace AudioOutput {
 
     bool open();
     void close();
+    void poll();
     void revive();
     int sampleRate();
     void attach(std::shared_ptr<MediaSession> session);
@@ -45,6 +46,8 @@ namespace AudioOutput {
     void handover();
     void unblend();
     bool faded();
+    void warmDevices();
+    bool devicesRefreshing();
     std::vector<std::string> devices();
 
     void setDevice(const std::string& name);

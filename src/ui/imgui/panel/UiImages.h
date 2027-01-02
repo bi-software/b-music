@@ -32,7 +32,6 @@ namespace UiImages {
     void shutdown();
     void promote(const std::string& source);
     bool isGif(const std::vector<unsigned char>& data);
-    bool promoteGif(const std::string& source, const std::vector<unsigned char>& data);
     uint32_t upload(const unsigned char* rgba, int width, int height);
     uint32_t uploadEncoded(const unsigned char* data, int size, int* width, int* height);
     int widthOf(const std::string& source);

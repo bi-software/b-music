@@ -22,9 +22,46 @@ namespace ThemeStore {
         constexpr auto STALE_AFTER = std::chrono::seconds(2);
         constexpr std::uint64_t MAX_ENTRY = (std::uint64_t) 64 << 20;
 
+        struct FileStamp {
+            std::wstring name;
+            std::uintmax_t size = 0;
+            std::filesystem::file_time_type modified{};
+            std::filesystem::file_time_type manifestModified{};
+            bool isDir = false;
+            bool hasManifest = false;
+            bool operator==(const FileStamp&) const = default;
+        };
+
         std::vector<Entry> list;
+        std::vector<FileStamp> lastDirStamp;
         bool scanned = false;
         std::chrono::steady_clock::time_point scannedAt;
+
+        std::vector<FileStamp> snapshotFolder(const std::filesystem::path& root) {
+            std::vector<FileStamp> stamps;
+            std::error_code ec;
+            for (std::filesystem::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+                FileStamp item;
+                item.name = it->path().filename().wstring();
+                item.isDir = it->is_directory(ec);
+                item.modified = it->last_write_time(ec);
+                if (item.isDir) {
+                    std::filesystem::path manifest = it->path() / "theme.json";
+                    if (std::filesystem::is_regular_file(manifest, ec)) {
+                        item.hasManifest = true;
+                        item.manifestModified = std::filesystem::last_write_time(manifest, ec);
+                        item.size = std::filesystem::file_size(manifest, ec);
+                    }
+                } else if (it->is_regular_file(ec)) {
+                    item.size = it->file_size(ec);
+                }
+                ec.clear();
+                stamps.push_back(std::move(item));
+            }
+            std::sort(stamps.begin(), stamps.end(),
+                      [](const FileStamp& a, const FileStamp& b) { return a.name < b.name; });
+            return stamps;
+        }
 
         const EmbeddedThemes::File* embedded(std::string_view path) {
             for (unsigned int i = 0; i < EmbeddedThemes::count; i++) {
@@ -343,12 +380,22 @@ namespace ThemeStore {
 
         list = std::move(builtIns);
         list.insert(list.end(), users.begin(), users.end());
+        lastDirStamp = snapshotFolder(root);
         scanned = true;
         scannedAt = std::chrono::steady_clock::now();
     }
 
     void rescanIfStale() {
-        if (!scanned || std::chrono::steady_clock::now() - scannedAt > STALE_AFTER) {
+        auto now = std::chrono::steady_clock::now();
+        if (!scanned) {
+            rescan();
+            return;
+        }
+        if (now - scannedAt <= STALE_AFTER) {
+            return;
+        }
+        scannedAt = now;
+        if (snapshotFolder(folder()) != lastDirStamp) {
             rescan();
         }
     }

@@ -13,4 +13,5 @@ public:
 private:
     float savedAlpha;
     float savedOffsetX;
+    int warmup = 0;
 };

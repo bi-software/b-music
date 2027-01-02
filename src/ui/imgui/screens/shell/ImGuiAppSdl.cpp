@@ -70,7 +70,7 @@ namespace {
     constexpr int ICON_SIZE = 64;
     constexpr double BACKGROUND_FRAME_MS = 1000.0 / 30.0;
     constexpr double IDLE_FRAME_MS = 100.0;
-    constexpr double INPUT_GRACE_MS = 600.0;
+    constexpr double INPUT_GRACE_MS = 1200.0;
 
     double sinceMs(std::chrono::steady_clock::time_point started) {
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
@@ -90,9 +90,21 @@ namespace {
         }
     }
 
-    void holdUntil(std::chrono::steady_clock::time_point started, double frameMs) {
-        if (sinceMs(started) < frameMs * 0.75) {
-            sleepUntil(started, frameMs - 0.3);
+    void paceSwap(std::chrono::steady_clock::time_point swappedAt,
+                  std::chrono::steady_clock::time_point& lastSwap,
+                  int& fastSwaps,
+                  double frameMs) {
+        double gap = std::chrono::duration<double, std::milli>(swappedAt - lastSwap).count();
+        if (gap < frameMs * 0.65) {
+            fastSwaps++;
+        } else {
+            fastSwaps = 0;
+        }
+        if (fastSwaps >= 2) {
+            sleepUntil(lastSwap, frameMs);
+            lastSwap = std::chrono::steady_clock::now();
+        } else {
+            lastSwap = swappedAt;
         }
     }
 
@@ -107,6 +119,11 @@ namespace {
         if (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f || io.MouseWheel != 0.0f || io.MouseWheelH != 0.0f ||
             io.InputQueueCharacters.Size > 0) {
             return true;
+        }
+        for (int button = 0; button < ImGuiMouseButton_COUNT; button++) {
+            if (io.MouseClicked[button] || io.MouseReleased[button] || io.MouseDown[button]) {
+                return true;
+            }
         }
         for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; key++) {
             if (ImGui::IsKeyDown((ImGuiKey) key)) {
@@ -315,6 +332,10 @@ namespace ImGuiApp {
         bool released = false;
         double frameMs = window.refreshMs();
         int framesSinceRefresh = 0;
+        bool wasIdle = false;
+        auto lastSwap = std::chrono::steady_clock::now();
+        auto swappedAt = lastSwap;
+        int fastSwaps = 0;
 
         bool miniShown = false;
         MiniAnchor miniAnchor;
@@ -436,6 +457,13 @@ namespace ImGuiApp {
             ImGui::NewFrame();
             UiState::beginFrame();
             if (interacted() || MusicDrop::active()) {
+                if (wasIdle) {
+                    ImGuiIO& io = ImGui::GetIO();
+                    float targetDt = (float) (frameMs / 1000.0);
+                    if (io.DeltaTime > targetDt) {
+                        io.DeltaTime = targetDt;
+                    }
+                }
                 lastInput = std::chrono::steady_clock::now();
             }
             Services::poll();
@@ -466,6 +494,7 @@ namespace ImGuiApp {
             UiGL::Clear(UGL_COLOR_BUFFER_BIT);
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
             window.swap();
+            swappedAt = std::chrono::steady_clock::now();
             uint32_t accent = UiTheme::accent() | 0xFF000000u;
             if (accent != iconAccent && (iconAccent == 0 || !NewUi::mouseDown)) {
                 iconAccent = accent;
@@ -586,13 +615,29 @@ namespace ImGuiApp {
             bool watched = UiState::live() && sighted;
             double themeMs = ThemeRuntime::frameInterval(foreground, sighted, frameMs);
             if (MusicDrop::active() || watched || (lively && foreground)) {
-                holdUntil(started, frameMs);
-            } else if (themeMs > 0.0) {
-                sleepUntil(started, themeMs);
+                wasIdle = false;
+                paceSwap(swappedAt, lastSwap, fastSwaps, frameMs);
             } else {
-                sleepUntil(started, BACKGROUND_FRAME_MS);
-                if (!lively) {
-                    idleUntil(started, IDLE_FRAME_MS);
+                wasIdle = true;
+                double leadMs = themeMs > frameMs * 1.25 ? std::max(frameMs, themeMs - frameMs * 0.5) : themeMs;
+                lastSwap = swappedAt;
+                fastSwaps = 0;
+                if (themeMs > 0.0) {
+                    if (foreground) {
+                        idleUntil(swappedAt, leadMs);
+                    } else {
+                        sleepUntil(swappedAt, leadMs);
+                    }
+                } else if (foreground) {
+                    idleUntil(swappedAt, IDLE_FRAME_MS);
+                } else {
+                    double bgLeadMs = BACKGROUND_FRAME_MS > frameMs * 1.25
+                            ? std::max(frameMs, BACKGROUND_FRAME_MS - frameMs * 0.5)
+                            : BACKGROUND_FRAME_MS;
+                    sleepUntil(swappedAt, bgLeadMs);
+                    if (!lively) {
+                        idleUntil(swappedAt, IDLE_FRAME_MS);
+                    }
                 }
             }
         }

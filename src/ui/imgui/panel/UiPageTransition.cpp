@@ -4,6 +4,7 @@
 #include "UiState.h"
 #include "../theme/ThemeStyle.h"
 
+#include <algorithm>
 #include <cmath>
 
 PageTransition::PageTransition(int page) : page(page), mix(1.0f), savedAlpha(1.0f), savedOffsetX(0.0f) {}
@@ -14,16 +15,31 @@ bool PageTransition::go(int next) {
     }
     page = next;
     mix = 0.0f;
+    warmup = 2;
     NewUi::closeAllOverlays();
     return true;
 }
 
 void PageTransition::begin() {
-    mix = UiRender::lerp(mix, 1.0f, 1.0f - (float) std::exp(-15.0f * UiRender::deltaTime()));
-    if (mix > 0.9995f || !ThemeStyle::animations()) {
+    if (!ThemeStyle::animations()) {
         mix = 1.0f;
-    } else {
+        warmup = 0;
+    } else if (warmup == 2) {
+        warmup = 1;
+        mix = 0.06f;
         UiState::keepAnimating();
+    } else {
+        float dt = UiRender::deltaTime();
+        if (warmup == 1) {
+            warmup = 0;
+            dt = std::min(dt, 1.0f / 60.0f);
+        }
+        mix = UiRender::lerp(mix, 1.0f, 1.0f - (float) std::exp(-15.0f * dt));
+        if (mix > 0.9995f) {
+            mix = 1.0f;
+        } else {
+            UiState::keepAnimating();
+        }
     }
     float eased = 1.0f - (float) std::pow(1.0f - mix, 3.0);
     float pixel = UiRender::pixelScale();

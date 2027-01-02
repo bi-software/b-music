@@ -586,10 +586,10 @@ namespace Page {
         }
         maxScroll = std::max(0.0f, contentHeight - (bottom - top));
         if (NewUi::hit(left - 16.0f, top, width + 32.0f, bottom - top) && NewUi::wheel() != 0.0f && !occluded()) {
-            state.target -= NewUi::wheel() * ROW_H * 1.5f;
+            state.target -= NewUi::wheel() * ROW_H * 2.75f;
         }
-        state.target = UiRender::clamp(state.target, 0.0f, maxScroll);
-        state.shown = UiRender::clamp(UiRender::approach(state.shown, state.target, 18.0f), 0.0f, maxScroll);
+        state.target = UiRender::snapLayout(UiRender::clamp(state.target, 0.0f, maxScroll));
+        state.shown = UiRender::clamp(UiRender::scrollApproach(state.shown, state.target, 20.0f), 0.0f, maxScroll);
         offset = top - UiRender::snapLayout(top - state.shown);
     }
 

@@ -951,10 +951,10 @@ namespace MainWindow {
             float viewH = listBottom - LIST_TOP;
             float maxScroll = std::max(0.0f, contentH - viewH);
             if (NewUi::hit(0, LIST_TOP, sideW, viewH) && NewUi::wheel() != 0.0f) {
-                listScroll -= NewUi::wheel() * ITEM_STEP;
+                listScroll -= NewUi::wheel() * ITEM_STEP * 2.5f;
             }
-            listScroll = UiRender::clamp(listScroll, 0, maxScroll);
-            listSmooth = UiRender::clamp(UiRender::approach(listSmooth, listScroll, 18.0f), 0, maxScroll);
+            listScroll = UiRender::snapLayout(UiRender::clamp(listScroll, 0, maxScroll));
+            listSmooth = UiRender::clamp(UiRender::scrollApproach(listSmooth, listScroll, 20.0f), 0, maxScroll);
             float room = UiState::motion("sidebar#scrollRoom", maxScroll > 0.5f ? 1.0f : 0.0f, 14.0f);
             float rowW = UiRender::snapLayout(itemWidth() - SCROLL_ROOM * room);
 

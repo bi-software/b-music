@@ -710,7 +710,7 @@ namespace UiRender {
     }
 
     float deltaTime() {
-        return std::min(1.0f / 30.0f, ImGui::GetIO().DeltaTime);
+        return std::min(1.0f / 20.0f, ImGui::GetIO().DeltaTime);
     }
 
     float approach01(float current, float target, float speed) {
@@ -736,6 +736,29 @@ namespace UiRender {
         }
         float next = lerp(current, target, 1.0f - (float) std::exp(-speed * deltaTime()));
         if (std::fabs(next - target) < 0.25f) {
+            return target;
+        }
+        UiState::keepAnimating();
+        return next;
+    }
+
+    float scrollApproach(float current, float target, float speed) {
+        if (!ThemeStyle::animations()) {
+            return target;
+        }
+        float pixels = std::max(1.0f, uiScale * pixelScale());
+        float px = 1.0f / pixels;
+        float diff = target - current;
+        if (std::fabs(diff) <= px * 0.5f) {
+            return target;
+        }
+        float dt = deltaTime();
+        float step = diff * (1.0f - (float) std::exp(-speed * dt));
+        if (std::fabs(step) < px) {
+            step = std::copysign(std::min(std::fabs(diff), px), diff);
+        }
+        float next = current + step;
+        if (std::fabs(target - next) <= px * 0.5f) {
             return target;
         }
         UiState::keepAnimating();

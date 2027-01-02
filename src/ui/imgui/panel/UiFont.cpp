@@ -646,6 +646,8 @@ namespace UiFont {
         }
         ImFontAtlasBuildDiscardBakes(atlas, 600);
         ImVec2i size = ImFontAtlasTextureGetSizeEstimate(atlas);
+        size.x = std::max(size.x, atlas->TexMinWidth);
+        size.y = std::max(size.y, atlas->TexMinHeight);
         if (atlas->Builder->RectsDiscardedCount > 0 || size.x != atlas->TexData->Width ||
             size.y != atlas->TexData->Height) {
             ImFontAtlasTextureRepack(atlas, size.x, size.y);
@@ -657,6 +659,10 @@ namespace UiFont {
             return;
         }
         loaded = true;
+        if (ImFontAtlas* atlas = ImGui::GetIO().Fonts) {
+            atlas->TexMinWidth = std::max(atlas->TexMinWidth, 2048);
+            atlas->TexMinHeight = std::max(atlas->TexMinHeight, 1024);
+        }
 #ifdef IMGUI_ENABLE_FREETYPE
         activeSubpixel = resolveSubpixel();
         ImGuiFreeType::SetCoverageGamma(resolveGamma());
