@@ -29,10 +29,15 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <deque>
+#ifdef BMS_RPC_TEST_LOG
+#include <fstream>
+#endif
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace DiscordRpc {
@@ -61,6 +66,14 @@ namespace DiscordRpc {
         constexpr auto RETRY_INTERVAL = std::chrono::seconds(5);
         constexpr auto MIN_UPDATE_INTERVAL = std::chrono::milliseconds(1000);
         constexpr auto DEBOUNCE_DELAY = std::chrono::milliseconds(350);
+        constexpr auto BURST_DEBOUNCE_DELAY = std::chrono::milliseconds(2500);
+        constexpr auto LOADING_DELAY = std::chrono::milliseconds(1200);
+        constexpr auto CLEAR_POLL_INTERVAL = std::chrono::milliseconds(10);
+        constexpr auto CLEAR_TIMEOUT = std::chrono::seconds(5);
+        constexpr auto IPC_POLL_INTERVAL = std::chrono::milliseconds(500);
+        // Leave one of Discord's five updates per 20 seconds available to clear the activity.
+        constexpr size_t MAX_VISIBLE_UPDATES = 4;
+        constexpr auto ACTIVITY_WINDOW = std::chrono::milliseconds(20500);
         constexpr auto HANDSHAKE_TIMEOUT = std::chrono::milliseconds(2500);
         constexpr auto CONNECT_TIMEOUT = std::chrono::milliseconds(500);
         constexpr auto WRITE_TIMEOUT = std::chrono::milliseconds(500);
@@ -69,6 +82,7 @@ namespace DiscordRpc {
         struct TrackSnapshot {
             bool hasSong = false;
             std::int64_t songId = 0;
+            std::string file;
             std::string title;
             std::string artists;
             std::string album;
@@ -79,6 +93,17 @@ namespace DiscordRpc {
             double speed = 1.0;
             std::uint64_t seeks = 0;
             Clock::time_point sampledAt{};
+
+            bool visible(bool showPaused) const {
+                return hasSong && (playing || showPaused);
+            }
+
+            bool sameSong(const TrackSnapshot& other) const {
+                if (!file.empty() || !other.file.empty()) {
+                    return file == other.file;
+                }
+                return songId == other.songId && (songId > 0 || (title == other.title && artists == other.artists));
+            }
         };
 
         std::mutex stateLock;
@@ -122,8 +147,9 @@ namespace DiscordRpc {
                 auto seeks = Player::seeks();
                 double elapsed = std::chrono::duration<double>(now - desired.sampledAt).count();
                 double expected = desired.position + elapsed * desired.speed;
-                bool sameTrack = desired.hasSong && desired.songId == song->id && desired.title == song->name &&
-                        desired.artists == song->artists && desired.album == song->album && desired.cover == song->cover;
+                bool sameTrack = desired.hasSong && desired.songId == song->id && desired.file == song->file &&
+                        desired.title == song->name && desired.artists == song->artists && desired.album == song->album &&
+                        desired.cover == song->cover;
                 bool timingChanged = desired.seeks != seeks || std::fabs(dur - desired.duration) > 1.0 ||
                         std::fabs(speed - desired.speed) > 1e-4 ||
                         (playing && std::fabs(pos - expected) > DRIFT_THRESHOLD_SECONDS);
@@ -132,6 +158,7 @@ namespace DiscordRpc {
                 }
                 desired.hasSong = true;
                 desired.songId = song->id;
+                desired.file = song->file;
                 desired.title = song->name;
                 desired.artists = song->artists;
                 desired.album = song->album;
@@ -620,8 +647,7 @@ namespace DiscordRpc {
             nlohmann::json args;
             args["pid"] = currentPid();
 
-            bool show = snap.hasSong && (snap.playing || showPaused);
-            if (!show) {
+            if (!snap.visible(showPaused)) {
                 args["activity"] = nullptr;
             } else {
                 nlohmann::json activity;
@@ -708,17 +734,37 @@ namespace DiscordRpc {
             std::uint64_t nonceSeq = 1;
             std::string lastActivityNonce;
             Clock::time_point lastSendAt{};
+            std::deque<Clock::time_point> recentUpdates;
+            TrackSnapshot published;
+            Clock::time_point clearedAt{};
             Clock::time_point nextConnectAt{};
             bool isEnabled = false;
             std::string appId;
+#ifdef BMS_RPC_TEST_LOG
+            std::ofstream trace(BMS_RPC_TEST_LOG);
+            auto logEvent = [&](const char* event) {
+                const auto now = std::chrono::system_clock::now().time_since_epoch();
+                trace << std::chrono::duration_cast<std::chrono::milliseconds>(now).count()
+                      << " #" << (nonceSeq - 1) << " " << event << std::endl;
+            };
+#endif
 
             auto connectionChanged = [&] {
                 return stopping || isEnabled != rpcEnabled || appId != applicationIdLocked();
             };
 
+            auto recordUpdate = [&] {
+                lastSendAt = Clock::now();
+                if (recentUpdates.size() == MAX_VISIBLE_UPDATES) {
+                    recentUpdates.pop_front();
+                }
+                recentUpdates.push_back(lastSendAt);
+            };
+
             auto disconnect = [&](bool clearFirst) {
-                if (pipe.isOpen() && handshakeOk && clearFirst) {
-                    pipe.sendFrame(OP_FRAME, buildClearFrame(nonceSeq++));
+                if (pipe.isOpen() && handshakeOk && clearFirst && published.hasSong &&
+                    pipe.sendFrame(OP_FRAME, buildClearFrame(nonceSeq++))) {
+                    recordUpdate();
                 }
                 pipe.close();
                 handshakeOk = false;
@@ -851,6 +897,8 @@ namespace DiscordRpc {
                     sentDesiredVersion = 0;
                     sentConfigVersion = 0;
                     lastSendAt = {};
+                    published = {};
+                    clearedAt = {};
                     setStatus(Status::Connected, std::move(userLabel));
                     continue;
                 }
@@ -879,9 +927,22 @@ namespace DiscordRpc {
                         }
                         lastActivityNonce.clear();
                         if (Json::text(doc, "evt") == "ERROR") {
+#ifdef BMS_RPC_TEST_LOG
+                            logEvent("error");
+#endif
                             activityError = true;
                             break;
                         }
+#ifdef BMS_RPC_TEST_LOG
+                        auto data = doc.find("data");
+                        if (!published.hasSong || data == doc.end() || !data->contains("details")) {
+                            logEvent("ack");
+                        } else {
+                            const auto expected =
+                                    fitDiscordField(published.title.empty() ? AppInfo::NAME : published.title);
+                            logEvent(Json::text(*data, "details") == expected ? "ack match" : "ack mismatch");
+                        }
+#endif
                     }
                 }
                 if (broken || activityError) {
@@ -893,17 +954,51 @@ namespace DiscordRpc {
 
                 bool needsSend = (sentDesiredVersion != curDesiredVer) || (sentConfigVersion != curConfigVer);
                 if (needsSend) {
-                    Clock::time_point now = Clock::now();
-                    Clock::time_point earliest = now;
-                    if (lastSendAt.time_since_epoch().count() != 0) {
-                        earliest = std::max(earliest, lastSendAt + MIN_UPDATE_INTERVAL);
+                    // End the previous activity before publishing a different song on the same connection.
+                    const bool visible = snap.visible(wantShowPaused);
+                    const bool replacing = visible && published.hasSong && !published.sameSong(snap);
+                    const bool show = visible && !replacing;
+                    if (!show && !published.hasSong && sentDesiredVersion != 0) {
+                        sentDesiredVersion = curDesiredVer;
+                        sentConfigVersion = curConfigVer;
+                        continue;
                     }
-                    if (sentDesiredVersion != 0 && changedAt.time_since_epoch().count() != 0) {
-                        earliest = std::max(earliest, changedAt + DEBOUNCE_DELAY);
+                    Clock::time_point now = Clock::now();
+                    while (!recentUpdates.empty() && recentUpdates.front() + ACTIVITY_WINDOW <= now) {
+                        recentUpdates.pop_front();
+                    }
+                    Clock::time_point earliest = now;
+                    const bool waitingForClear = show && clearedAt != Clock::time_point{} && !lastActivityNonce.empty();
+                    if (waitingForClear) {
+                        if (now >= clearedAt + CLEAR_TIMEOUT) {
+#ifdef BMS_RPC_TEST_LOG
+                            logEvent("clear timeout");
+#endif
+                            disconnect(false);
+                            setStatus(Status::Waiting);
+                            continue;
+                        }
+                        earliest = std::min(clearedAt + CLEAR_TIMEOUT, now + CLEAR_POLL_INTERVAL);
+                    }
+                    // Budget both frames before clearing so the matching reply can trigger an immediate publish.
+                    const size_t needed = replacing ? 2 : 1;
+                    if (visible && recentUpdates.size() + needed > MAX_VISIBLE_UPDATES) {
+                        const size_t index = recentUpdates.size() + needed - MAX_VISIBLE_UPDATES - 1;
+                        earliest = std::max(earliest, recentUpdates[index] + ACTIVITY_WINDOW);
+                    }
+                    if (published.hasSong) {
+                        earliest = std::max(earliest, lastSendAt + MIN_UPDATE_INTERVAL);
+                        auto delay = snap.hasSong ? DEBOUNCE_DELAY : LOADING_DELAY;
+                        if (visible && recentUpdates.size() + needed >= MAX_VISIBLE_UPDATES) {
+                            delay = BURST_DEBOUNCE_DELAY;
+                        }
+                        earliest = std::max(earliest, changedAt + delay);
                     }
                     if (now < earliest) {
                         std::unique_lock<std::mutex> lock(stateLock);
-                        wake.wait_until(lock, earliest, connectionChanged);
+                        wake.wait_until(lock, std::min(earliest, now + IPC_POLL_INTERVAL), [&] {
+                            return connectionChanged() || desiredVersion != curDesiredVer || configVersion != curConfigVer;
+                        });
                         continue;
                     }
                     {
@@ -913,6 +1008,9 @@ namespace DiscordRpc {
                         }
                     }
                     lastActivityNonce = "b-music-" + std::to_string(nonceSeq++);
+                    if (replacing) {
+                        snap = {};
+                    }
                     std::string frame =
                             buildActivityFrame(snap, wantDisplay, wantShowPaused, wantShowButton, lastActivityNonce);
                     if (!pipe.sendFrame(OP_FRAME, frame)) {
@@ -921,13 +1019,21 @@ namespace DiscordRpc {
                         nextConnectAt = Clock::now() + RETRY_INTERVAL;
                         continue;
                     }
+                    recordUpdate();
+#ifdef BMS_RPC_TEST_LOG
+                    logEvent(replacing ? "clear for switch" : show ? "publish" : "clear");
+#endif
+                    clearedAt = !show && published.hasSong ? lastSendAt : Clock::time_point{};
+                    published = show ? std::move(snap) : TrackSnapshot{};
+                    if (replacing) {
+                        continue;
+                    }
                     sentDesiredVersion = curDesiredVer;
                     sentConfigVersion = curConfigVer;
-                    lastSendAt = Clock::now();
                 }
 
                 std::unique_lock<std::mutex> lock(stateLock);
-                wake.wait_for(lock, std::chrono::milliseconds(500), [&] {
+                wake.wait_for(lock, IPC_POLL_INTERVAL, [&] {
                     return connectionChanged() || desiredVersion != sentDesiredVersion ||
                             configVersion != sentConfigVersion;
                 });
