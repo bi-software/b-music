@@ -1138,6 +1138,30 @@ namespace NewUi {
         }
         int count = (int) options.size();
         int maxVisible = choice->visibleOptions();
+        float lx = limitX();
+        float ly = limitY();
+        bool fromMenu = popupSource.starts_with("menu#");
+        bool flippedUp = false;
+        float searchH = search ? POPUP_SEARCH_H : 0.0f;
+        constexpr float TRIGGER_H = 23.0f;
+        constexpr float TRIGGER_GAP = 4.0f;
+        float topLimit = popupAnchorY < 48.0f ? 6.0f : 48.0f;
+        float bottomLimit = ly - 12.0f;
+        float belowY = popupAnchorY + TRIGGER_H + TRIGGER_GAP;
+        if (!fromMenu && ly > 0.0f) {
+            float wantedH = std::min(total, maxVisible) * 32.0f + 8.0f + searchH;
+            float roomBelow = bottomLimit - belowY;
+            float roomAbove = popupAnchorY - TRIGGER_GAP - topLimit;
+            float minBelowH = std::min(wantedH, 5.0f * 32.0f + 8.0f + searchH);
+            if (roomBelow >= minBelowH || roomBelow >= roomAbove) {
+                int fitRows = std::max(1, (int) ((roomBelow - 8.0f - searchH) / 32.0f));
+                maxVisible = std::min(maxVisible, fitRows);
+            } else {
+                flippedUp = true;
+                int fitRows = std::max(1, (int) ((roomAbove - 8.0f - searchH) / 32.0f));
+                maxVisible = std::min(maxVisible, fitRows);
+            }
+        }
         float controlW = choice->controlWidth();
         bool scrollable = count > maxVisible;
         if (popupOpen && search && popupSearchFocused && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
@@ -1202,7 +1226,6 @@ namespace NewUi {
         float sizeX = std::max(popupWidth,
                                widest + textIndent + 20 + (total > maxVisible ? 12 : 0) +
                                        (choice->reorderable() ? 24 : 0) + (controlW > 0.0f ? controlW + 16.0f : 0.0f));
-        float searchH = search ? POPUP_SEARCH_H : 0.0f;
         float fullH = std::min(total, maxVisible) * 32.0f + 8.0f + searchH;
         float fitH = std::min(std::max(count, 1), maxVisible) * 32.0f + 8.0f + searchH;
         float sizeY = search ? UiState::motionFrom("popup#height", fitH, 22.0f, fitH) : fullH;
@@ -1216,10 +1239,14 @@ namespace NewUi {
                                             std::max(0.0f, contentH - viewH));
         float px = popupAnchorX;
         float py = popupAnchorY + (23.0f - sizeY) * 0.5f;
-        float lx = limitX();
-        float ly = limitY();
+        if (!fromMenu) {
+            if (sizeX > popupWidth && popupAnchorX + popupWidth > lx * 0.5f) {
+                px = popupAnchorX + popupWidth - sizeX;
+            }
+            py = flippedUp ? (popupAnchorY - sizeY - TRIGGER_GAP) : belowY;
+        }
         px = UiRender::clamp(px, 6.0f, std::max(6.0f, lx - sizeX - 6.0f));
-        py = UiRender::clamp(py, 6.0f, std::max(6.0f, ly - sizeY - 6.0f));
+        py = UiRender::clamp(py, topLimit, std::max(topLimit, ly - sizeY - 6.0f));
 
         float eased = 1.0f - (float) std::pow(1.0f - open, 3.0);
         float savedAlpha = UiRender::alphaMul;
@@ -1230,9 +1257,10 @@ namespace NewUi {
         UiRender::alphaMul = savedAlpha * UiRender::panelFade(open);
         UiRender::scaleFactor = savedScale * UiRender::lerp(0.965f, 1.0f, eased);
         UiRender::pivotX = (px + sizeX * 0.5f) * UiRender::uiScale;
-        UiRender::pivotY = py * UiRender::uiScale;
+        UiRender::pivotY = (flippedUp ? (py + sizeY) : py) * UiRender::uiScale;
         float pixel = UiRender::pixelScale();
-        UiRender::offsetY = savedOffsetY + std::round((1.0f - eased) * 8.0f * UiRender::uiScale * pixel) / pixel;
+        float slide = fromMenu ? 8.0f : (flippedUp ? 6.0f : -6.0f);
+        UiRender::offsetY = savedOffsetY + std::round((1.0f - eased) * slide * UiRender::uiScale * pixel) / pixel;
 
         UiWidgets::GlassScope glass(overlayGlass);
         if (overlayGlass) {
