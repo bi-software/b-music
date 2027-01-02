@@ -65,6 +65,7 @@
 #include "ui/imgui/panel/UiRender.h"
 #include "ui/imgui/panel/UiSelection.h"
 #include "ui/imgui/panel/UiSound.h"
+#include "ui/imgui/panel/UiSpring.h"
 #include "ui/imgui/panel/UiState.h"
 #include "ui/imgui/panel/UiTheme.h"
 #include "ui/imgui/panel/UiWidgets.h"
@@ -291,6 +292,7 @@ namespace MainWindow {
         }
         float listScroll = 0.0f;
         float listSmooth = 0.0f;
+        UiSpring::State listSpring{};
 
         const Notifications::Style& noticeStyle(Notices::Kind kind) {
             switch (kind) {
@@ -951,10 +953,10 @@ namespace MainWindow {
             float viewH = listBottom - LIST_TOP;
             float maxScroll = std::max(0.0f, contentH - viewH);
             if (NewUi::hit(0, LIST_TOP, sideW, viewH) && NewUi::wheel() != 0.0f) {
-                listScroll -= NewUi::wheel() * ITEM_STEP * 2.5f;
+                listScroll -= NewUi::wheel() * ITEM_STEP * 1.5f;
             }
             listScroll = UiRender::snapLayout(UiRender::clamp(listScroll, 0, maxScroll));
-            listSmooth = UiRender::clamp(UiRender::scrollApproach(listSmooth, listScroll, 20.0f), 0, maxScroll);
+            listSmooth = UiRender::scrollSpring(listSpring, listSmooth, listScroll, maxScroll, 0.20f);
             float room = UiState::motion("sidebar#scrollRoom", maxScroll > 0.5f ? 1.0f : 0.0f, 14.0f);
             float rowW = UiRender::snapLayout(itemWidth() - SCROLL_ROOM * room);
 
@@ -1017,6 +1019,7 @@ namespace MainWindow {
                 if (dragged != listScroll) {
                     listScroll = dragged;
                     listSmooth = dragged;
+                    listSpring.snap(dragged);
                 }
             }
         }

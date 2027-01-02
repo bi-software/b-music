@@ -10,10 +10,12 @@ namespace UiState {
 
     namespace {
         bool moving = false;
+        bool previousMoving = false;
         bool watched = false;
     }
 
     void beginFrame() {
+        previousMoving = moving;
         moving = false;
         watched = false;
     }
@@ -24,6 +26,10 @@ namespace UiState {
 
     bool animating() {
         return moving;
+    }
+
+    bool wasAnimating() {
+        return moving || previousMoving;
     }
 
     void keepLive() {

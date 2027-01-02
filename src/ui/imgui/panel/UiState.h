@@ -22,6 +22,7 @@ namespace UiState {
     void beginFrame();
     void keepAnimating();
     bool animating();
+    bool wasAnimating();
     void keepLive();
     bool live();
 }

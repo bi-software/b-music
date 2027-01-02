@@ -291,8 +291,10 @@ namespace UiImages {
         }
         int frameBudget = 2;
         if (currentFrame >= 0) {
-            float dt = std::clamp(ImGui::GetIO().DeltaTime, 1.0f / 240.0f, 1.0f / 20.0f);
-            frameBudget = std::clamp((int) std::lround(dt * 120.0f), 1, 4);
+            ImGuiIO& io = ImGui::GetIO();
+            float dt = std::clamp(io.DeltaTime, 1.0f / 240.0f, 1.0f / 20.0f);
+            int base = std::clamp((int) std::lround(dt * 120.0f), 1, 4);
+            frameBudget = (UiState::wasAnimating() || io.MouseWheel != 0.0f) ? base : std::max(4, base * 2);
         }
         PendingDecoded decoded;
         {

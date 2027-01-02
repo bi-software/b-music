@@ -474,7 +474,7 @@ namespace Covers {
             tasks = std::make_unique<AsyncTasks>();
         }
         ImGuiIO& io = ImGui::GetIO();
-        bool busyMotion = UiState::animating() || io.MouseWheel != 0.0f;
+        bool busyMotion = UiState::wasAnimating() || io.MouseWheel != 0.0f;
         float dt = std::clamp(io.DeltaTime, 1.0f / 240.0f, 1.0f / 20.0f);
         size_t scrollBudget = (size_t) std::clamp((int) std::lround(dt * 120.0f), 1, 4);
         size_t idleBudget = std::max<size_t>(6, scrollBudget * 3);

@@ -329,8 +329,8 @@ namespace {
         }
     }
 
-    void sleepUntil(std::chrono::steady_clock::time_point started, double frameMs) {
-        double wait = frameMs - sinceMs(started);
+    void sleepUntilDeadline(std::chrono::steady_clock::time_point deadline) {
+        double wait = std::chrono::duration<double, std::milli>(deadline - std::chrono::steady_clock::now()).count();
         if (wait < 0.5) {
             return;
         }
@@ -347,34 +347,41 @@ namespace {
         Sleep((DWORD) wait);
     }
 
+    void sleepUntil(std::chrono::steady_clock::time_point started, double frameMs) {
+        auto step = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<double, std::milli>(frameMs));
+        sleepUntilDeadline(started + step);
+    }
+
     void holdUntil(std::chrono::steady_clock::time_point started, double frameMs) {
         if (sinceMs(started) < frameMs * 0.75) {
             sleepUntil(started, frameMs - 0.3);
         }
     }
 
-    void paceSwap(std::chrono::steady_clock::time_point swappedAt,
-                  std::chrono::steady_clock::time_point& lastSwap,
-                  int& fastSwaps,
-                  double frameMs,
-                  bool sighted) {
-        double gap = std::chrono::duration<double, std::milli>(swappedAt - lastSwap).count();
-        if (gap < frameMs * 0.65) {
-            fastSwaps++;
-        } else {
-            fastSwaps = 0;
+    void paceSwap(std::chrono::steady_clock::time_point started,
+                  std::chrono::steady_clock::time_point beforeSwap,
+                  std::chrono::steady_clock::time_point swappedAt,
+                  std::chrono::steady_clock::time_point& nextDeadline,
+                  bool resetDeadline,
+                  double frameMs) {
+        auto step = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<double, std::milli>(frameMs));
+        double swapMs = std::chrono::duration<double, std::milli>(swappedAt - beforeSwap).count();
+        if (swapMs >= frameMs * 0.45) {
+            nextDeadline = swappedAt + step;
+            return;
         }
-        if (fastSwaps >= 2) {
-            if (sighted) {
-                DwmFlush();
-            }
-            if (sinceMs(lastSwap) < frameMs * 0.65) {
-                sleepUntil(lastSwap, frameMs);
-            }
-            lastSwap = std::chrono::steady_clock::now();
+        if (resetDeadline) {
+            nextDeadline = started + step;
         } else {
-            lastSwap = swappedAt;
+            nextDeadline += step;
         }
+        if (nextDeadline <= swappedAt) {
+            nextDeadline = swappedAt;
+            return;
+        }
+        sleepUntilDeadline(nextDeadline);
     }
 
     double refreshMs(HWND hwnd) {
@@ -582,9 +589,9 @@ namespace ImGuiApp {
         int framesSinceRefresh = 0;
         bool sighted = true;
         bool wasIdle = false;
-        auto lastSwap = std::chrono::steady_clock::now();
-        auto swappedAt = lastSwap;
-        int fastSwaps = 0;
+        auto beforeSwap = std::chrono::steady_clock::now();
+        auto swappedAt = beforeSwap;
+        auto nextDeadline = beforeSwap;
         auto lastSight = std::chrono::steady_clock::now();
         WindowIcons icons;
         icons.follow(window);
@@ -876,6 +883,7 @@ namespace ImGuiApp {
             glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT);
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            beforeSwap = std::chrono::steady_clock::now();
             window.swap();
             swappedAt = std::chrono::steady_clock::now();
             if (window.preparingResize()) {
@@ -1078,13 +1086,13 @@ namespace ImGuiApp {
                     std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                                std::chrono::duration<double, std::milli>(mainGap));
             if (full || needsLyricsFrame()) {
+                bool resetDeadline = wasIdle;
                 wasIdle = false;
-                paceSwap(swappedAt, lastSwap, fastSwaps, frameMs, sighted);
+                paceSwap(started, beforeSwap, swappedAt, nextDeadline, resetDeadline, frameMs);
             } else {
                 wasIdle = true;
                 double leadMs = themeMs > frameMs * 1.25 ? std::max(frameMs, themeMs - frameMs * 0.5) : themeMs;
-                lastSwap = swappedAt;
-                fastSwaps = 0;
+                nextDeadline = swappedAt;
                 if (themeMs > 0.0) {
                     if (focused) {
                         idleInputUntil(swappedAt, leadMs);

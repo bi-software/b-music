@@ -1,4 +1,5 @@
 #include "UiRender.h"
+#include "UiSpring.h"
 #include "UiState.h"
 #include "UiFont.h"
 #include "UiImages.h"
@@ -762,6 +763,29 @@ namespace UiRender {
             return target;
         }
         UiState::keepAnimating();
+        return next;
+    }
+
+    float scrollSpring(UiSpring::State& spring, float current, float target, float maxScroll, float response) {
+        target = clamp(target, 0.0f, maxScroll);
+        if (!ThemeStyle::animations()) {
+            spring.snap(target);
+            return target;
+        }
+        if (std::fabs(spring.value - current) > 0.5f) {
+            spring.snap(current);
+        }
+        float pixels = std::max(1.0f, uiScale * pixelScale());
+        float px = 1.0f / pixels;
+        UiSpring::Params params = UiSpring::Params::fromResponse(response, 1.0f);
+        if (spring.step(target, params, deltaTime(), px * 0.45f, px * 4.0f)) {
+            UiState::keepAnimating();
+        }
+        float next = clamp(spring.value, 0.0f, maxScroll);
+        if (next != spring.value) {
+            spring.value = next;
+            spring.velocity = 0.0f;
+        }
         return next;
     }
 

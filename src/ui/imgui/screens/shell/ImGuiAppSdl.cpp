@@ -83,29 +83,42 @@ namespace {
         }
     }
 
-    void sleepUntil(std::chrono::steady_clock::time_point started, double frameMs) {
-        double wait = frameMs - sinceMs(started);
+    void sleepUntilDeadline(std::chrono::steady_clock::time_point deadline) {
+        double wait = std::chrono::duration<double, std::milli>(deadline - std::chrono::steady_clock::now()).count();
         if (wait >= 0.5) {
             SDL_DelayPrecise((Uint64) (wait * 1000000.0));
         }
     }
 
-    void paceSwap(std::chrono::steady_clock::time_point swappedAt,
-                  std::chrono::steady_clock::time_point& lastSwap,
-                  int& fastSwaps,
+    void sleepUntil(std::chrono::steady_clock::time_point started, double frameMs) {
+        auto step = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<double, std::milli>(frameMs));
+        sleepUntilDeadline(started + step);
+    }
+
+    void paceSwap(std::chrono::steady_clock::time_point started,
+                  std::chrono::steady_clock::time_point beforeSwap,
+                  std::chrono::steady_clock::time_point swappedAt,
+                  std::chrono::steady_clock::time_point& nextDeadline,
+                  bool resetDeadline,
                   double frameMs) {
-        double gap = std::chrono::duration<double, std::milli>(swappedAt - lastSwap).count();
-        if (gap < frameMs * 0.65) {
-            fastSwaps++;
-        } else {
-            fastSwaps = 0;
+        auto step = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<double, std::milli>(frameMs));
+        double swapMs = std::chrono::duration<double, std::milli>(swappedAt - beforeSwap).count();
+        if (swapMs >= frameMs * 0.45) {
+            nextDeadline = swappedAt + step;
+            return;
         }
-        if (fastSwaps >= 2) {
-            sleepUntil(lastSwap, frameMs);
-            lastSwap = std::chrono::steady_clock::now();
+        if (resetDeadline) {
+            nextDeadline = started + step;
         } else {
-            lastSwap = swappedAt;
+            nextDeadline += step;
         }
+        if (nextDeadline <= swappedAt) {
+            nextDeadline = swappedAt;
+            return;
+        }
+        sleepUntilDeadline(nextDeadline);
     }
 
     void releaseMemory() {
@@ -333,9 +346,9 @@ namespace ImGuiApp {
         double frameMs = window.refreshMs();
         int framesSinceRefresh = 0;
         bool wasIdle = false;
-        auto lastSwap = std::chrono::steady_clock::now();
-        auto swappedAt = lastSwap;
-        int fastSwaps = 0;
+        auto beforeSwap = std::chrono::steady_clock::now();
+        auto swappedAt = beforeSwap;
+        auto nextDeadline = beforeSwap;
 
         bool miniShown = false;
         MiniAnchor miniAnchor;
@@ -493,6 +506,7 @@ namespace ImGuiApp {
             UiGL::ClearColor(0.0f, 0.0f, 0.0f, opaque ? 1.0f : 0.0f);
             UiGL::Clear(UGL_COLOR_BUFFER_BIT);
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            beforeSwap = std::chrono::steady_clock::now();
             window.swap();
             swappedAt = std::chrono::steady_clock::now();
             uint32_t accent = UiTheme::accent() | 0xFF000000u;
@@ -615,13 +629,13 @@ namespace ImGuiApp {
             bool watched = UiState::live() && sighted;
             double themeMs = ThemeRuntime::frameInterval(foreground, sighted, frameMs);
             if (MusicDrop::active() || watched || (lively && foreground)) {
+                bool resetDeadline = wasIdle;
                 wasIdle = false;
-                paceSwap(swappedAt, lastSwap, fastSwaps, frameMs);
+                paceSwap(started, beforeSwap, swappedAt, nextDeadline, resetDeadline, frameMs);
             } else {
                 wasIdle = true;
                 double leadMs = themeMs > frameMs * 1.25 ? std::max(frameMs, themeMs - frameMs * 0.5) : themeMs;
-                lastSwap = swappedAt;
-                fastSwaps = 0;
+                nextDeadline = swappedAt;
                 if (themeMs > 0.0) {
                     if (foreground) {
                         idleUntil(swappedAt, leadMs);

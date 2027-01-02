@@ -166,7 +166,11 @@ namespace CoverCache {
                 }
             }
             if (image->pixels) {
-                fs::last_write_time(path, fs::file_time_type::clock::now(), error);
+                auto stamp = fs::last_write_time(path, error);
+                auto current = fs::file_time_type::clock::now();
+                if (!error && current - stamp > std::chrono::hours(1)) {
+                    fs::last_write_time(path, current, error);
+                }
             } else {
                 if (size != (uintmax_t) -1) {
                     fs::remove(path, error);

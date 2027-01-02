@@ -67,6 +67,9 @@ namespace Downloads {
         std::unique_ptr<TaskThreads> threads;
         std::uint64_t nextId = 1;
         std::uint64_t tasksRevision = 0;
+        std::uint64_t songSetRevision = (std::uint64_t) -1;
+        std::unordered_set<std::int64_t> doneSongs;
+        std::unordered_set<std::int64_t> pendingSongs;
         int generation = 0;
         double currentSpeed = 0.0;
         std::int64_t windowBytes = 0;
@@ -91,6 +94,24 @@ namespace Downloads {
         constexpr const char* RECORD_STORE = "Downloads";
         constexpr const char* IGNORED_STORE = "DownloadsIgnored";
 
+        void ensureSongSets() {
+            if (songSetRevision == tasksRevision) {
+                return;
+            }
+            songSetRevision = tasksRevision;
+            doneSongs.clear();
+            pendingSongs.clear();
+            for (const Task& task : list) {
+                if (task.song.id <= 0) {
+                    continue;
+                }
+                if (task.state == State::Done) {
+                    doneSongs.insert(task.song.id);
+                } else if (task.state != State::Failed && task.state != State::Cancelled) {
+                    pendingSongs.insert(task.song.id);
+                }
+            }
+        }
         Task* find(std::uint64_t id) {
             auto found = std::find_if(list.begin(), list.end(), [id](const Task& task) { return task.id == id; });
             return found == list.end() ? nullptr : &*found;
@@ -290,6 +311,7 @@ namespace Downloads {
             if (added) {
                 std::stable_sort(list.begin(), list.end(),
                                  [](const Task& a, const Task& b) { return a.finished < b.finished; });
+                tasksRevision++;
                 save();
             }
             if (pruned) {
@@ -980,8 +1002,8 @@ namespace Downloads {
 
     bool downloaded(std::int64_t song) {
         load();
-        return std::any_of(list.begin(), list.end(),
-                           [song](const Task& task) { return task.song.id == song && task.state == State::Done; });
+        ensureSongSets();
+        return song > 0 && doneSongs.contains(song);
     }
 
     std::string pathOf(std::int64_t song) {
@@ -995,10 +1017,8 @@ namespace Downloads {
     }
 
     bool pending(std::int64_t song) {
-        return std::any_of(list.begin(), list.end(), [song](const Task& task) {
-            return task.song.id == song && task.state != State::Done && task.state != State::Failed &&
-                    task.state != State::Cancelled;
-        });
+        ensureSongSets();
+        return song > 0 && pendingSongs.contains(song);
     }
 
     const std::vector<float>& history() {
