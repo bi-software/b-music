@@ -2,7 +2,9 @@
 
 #include "app/music/Checkin.h"
 #include "app/music/MusicApi.h"
+#include "app/player/DiscordRpc.h"
 #include "app/player/Player.h"
+#include "app/system/Notices.h"
 #include "app/system/Paths.h"
 #include "app/system/Platform.h"
 #include "app/system/ProxyHttp.h"
@@ -37,6 +39,7 @@
 #include "ui/imgui/value/Bind.h"
 #include "ui/imgui/widget/ShortcutWidget.h"
 #include "ui/imgui/widget/SwatchWidget.h"
+#include "ui/imgui/widget/TextFieldWidget.h"
 
 #include <algorithm>
 #include <cmath>
@@ -619,6 +622,43 @@ namespace SettingsScreen::detail {
             }
         }
 
+        void discordEnableRow(float y, bool blocked) {
+            const std::string label = "启用 Discord RPC";
+            Page::label(label, y);
+            DiscordRpc::Status st = DiscordRpc::status();
+            if (st != DiscordRpc::Status::Disabled) {
+                uint32_t color = st == DiscordRpc::Status::Connected ? UiTheme::success() : UiTheme::textMuted();
+                if (st == DiscordRpc::Status::InvalidApplicationId || st == DiscordRpc::Status::MissingApplicationId ||
+                    st == DiscordRpc::Status::ActivityError) {
+                    color = UiTheme::warning();
+                }
+                note(label, DiscordRpc::statusText(), y, color);
+            }
+            toggle(
+                    "settings#discordRpc", [] { return DiscordRpc::enabled(); },
+                    [](bool on) { DiscordRpc::setEnabled(on); }, y, blocked);
+        }
+
+        void discordApplicationIdRow(float y, bool blocked) {
+            const std::string label = "Application ID";
+            float width = std::clamp(Page::controlRight() - afterLabel(label), 0.0f, DEVICE_W);
+            Page::label(label, y);
+            auto id = std::make_shared<TextBinding>(
+                    "settings#discordRpcApplicationId", DiscordRpc::customApplicationId,
+                    [](const std::string& text) {
+                        if (!DiscordRpc::setCustomApplicationId(text)) {
+                            Notices::add(Notices::Kind::Failed, "请输入有效的纯数字 Application ID", 3000);
+                        }
+                    },
+                    "粘贴 Application ID，回车保存");
+            float x = Page::controlRight() - width;
+            TextFieldWidget field(id);
+            field.box(x, y + Page::FIELD_Y, width, Page::FIELD_H)
+                    .bounds(x, y + Page::FIELD_Y, width, Page::FIELD_H)
+                    .block(blocked);
+            field.paint();
+        }
+
         void desktopLyricsColorRow(float y, bool blocked) {
             static const auto played = Bind::color("settings#desktopPlayedColor", DesktopLyrics::playedColor,
                                                    DesktopLyrics::setPlayedColor);
@@ -1080,6 +1120,52 @@ namespace SettingsScreen::detail {
                                      [] { return configFlag("desktopIconProgress", true); },
                                      [](bool on) { setConfigFlag("desktopIconProgress", on); },
                                      "任务栏 程序坞 进度 桌面 dock taskbar progress"),
+                     };
+                 }},
+                {"general.discord", "Discord RPC",
+                 [] {
+                     return std::vector<Row>{
+                             Row::custom("settings#discordRpc", "启用 Discord RPC",
+                                         "discord rpc rich presence 状态 正在听 听歌状态 社交", discordEnableRow,
+                                         RowKind::Select),
+                             Row::select(
+                                     "settings#discordRpcApplication", "Discord 应用",
+                                     [] {
+                                         return ModeBinding::mapped<bool>(
+                                                 "settings#discordRpcApplication", DiscordRpc::useCustomApplication,
+                                                 DiscordRpc::setUseCustomApplication,
+                                                 {{false, "内置（B Music）"}, {true, "自定义"}});
+                                     },
+                                     "内置 自定义 application client id"),
+                             Row::custom("settings#discordRpcApplicationId", "Application ID",
+                                         "自定义 应用 ID client id", discordApplicationIdRow, RowKind::Select,
+                                         DiscordRpc::useCustomApplication),
+                             Row::select(
+                                     "settings#discordRpcDisplay", "状态栏显示",
+                                     [] {
+                                         return ModeBinding::mapped<DiscordRpc::DisplayMode>(
+                                                 "settings#discordRpcDisplay", [] { return DiscordRpc::displayMode(); },
+                                                 [](DiscordRpc::DisplayMode mode) { DiscordRpc::setDisplayMode(mode); },
+                                                 {{DiscordRpc::DisplayMode::Song, "歌曲名"},
+                                                  {DiscordRpc::DisplayMode::Artist, "歌手名"},
+                                                  {DiscordRpc::DisplayMode::App, "应用名称"}});
+                                     },
+                                     "discord rpc 状态 显示 歌曲 歌手 应用 status display", SELECT_W,
+                                     DiscordRpc::enabled),
+                             Row::toggle(
+                                     "settings#discordRpcShowPaused", "暂停时保持显示",
+                                     [] { return DiscordRpc::showWhenPaused(); },
+                                     [](bool on) { DiscordRpc::setShowWhenPaused(on); },
+                                     "discord rpc 暂停 隐藏 保持 paused", DiscordRpc::enabled),
+                             Row::toggle(
+                                     "settings#discordRpcShowButton", "显示 B Music 链接按钮",
+                                     [] { return DiscordRpc::showButton(); },
+                                     [](bool on) { DiscordRpc::setShowButton(on); },
+                                     "discord rpc 按钮 链接 项目 button link github", DiscordRpc::enabled),
+                             Row::action(
+                                     "settings#discordRpcPortal", "Discord Developer Portal", "打开", Icon::EXTERNAL,
+                                     [] { Platform::openUrl("https://discord.com/developers/applications"); },
+                                     "开发者门户 创建应用 application id"),
                      };
                  }},
                 {"general.network", "网络",
