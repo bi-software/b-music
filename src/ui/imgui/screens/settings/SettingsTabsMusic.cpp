@@ -281,13 +281,25 @@ namespace SettingsScreen::detail {
                                      },
                                      "音频 输出 声卡 扬声器 耳机 音质和设备 output device", DEVICE_W),
                              Row::toggle(
-                                     "settings#fade", "音乐淡入淡出", [] { return Player::fade(); },
-                                     [](bool on) { Player::setFade(on); },
-                                     "淡入 淡出 渐变 效果 播放音效 fade crossfade"),
-                             Row::toggle(
                                      "settings#balance", "音量平衡", [] { return Player::volumeBalance(); },
                                      [](bool on) { Player::setVolumeBalance(on); },
                                      "响度 音量 均衡 效果 播放音效 balance normalize"),
+                             Row::action(
+                                     "settings#equalizer", "音效和均衡器", "打开", Icon::AUDIO_LINES,
+                                     [] {
+                                         EqualizerDialog::open(Page::controlRight(),
+                                                               MainWindow::contentBottom() - 12.0f);
+                                     },
+                                     "音效 均衡器 EQ 调音 equalizer sound effect"),
+                     };
+                 }},
+                {"playback.fade", "淡入淡出",
+                 [] {
+                     return std::vector<Row>{
+                             Row::toggle(
+                                     "settings#fade", "音乐淡入淡出", [] { return Player::fade(); },
+                                     [](bool on) { Player::setFade(on); },
+                                     "淡入 淡出 渐变 效果 播放音效 fade crossfade"),
                              Row::toggle(
                                      "settings#automix", "智能过渡", [] { return Player::automix(); },
                                      [](bool on) { Player::setAutomix(on); },
@@ -309,8 +321,13 @@ namespace SettingsScreen::detail {
                                      },
                                      "交叉淡入 淡出 时长 秒 crossfade duration", DEVICE_W,
                                      [] { return Player::crossfade(); }),
+                     };
+                 }},
+                {"playback.sleep", "定时关闭",
+                 [] {
+                     return std::vector<Row>{
                              Row::select(
-                                     "settings#sleepTimer", "定时关闭",
+                                     "settings#sleepTimer", "按时间关闭",
                                      [] {
                                          return ModeBinding::mapped<int>(
                                                  "settings#sleepTimer", [] { return Player::sleepTimer(); },
@@ -320,7 +337,7 @@ namespace SettingsScreen::detail {
                                                   {120, "2 小时后"}},
                                                  "关闭");
                                      },
-                                     "定时关闭 睡眠 定时器 平滑淡出 sleep timer", DEVICE_W),
+                                     "定时关闭 按时间关闭 睡眠 定时器 平滑淡出 sleep timer", DEVICE_W),
                              Row::select(
                                      "settings#sleepTimerSongs", "按歌曲数量关闭",
                                      [] {
@@ -332,13 +349,6 @@ namespace SettingsScreen::detail {
                                                  "关闭");
                                      },
                                      "定时关闭 播放歌曲 数量 首 song count sleep timer", DEVICE_W),
-                             Row::action(
-                                     "settings#equalizer", "音效和均衡器", "打开", Icon::AUDIO_LINES,
-                                     [] {
-                                         EqualizerDialog::open(Page::controlRight(),
-                                                               MainWindow::contentBottom() - 12.0f);
-                                     },
-                                     "音效 均衡器 EQ 调音 equalizer sound effect"),
                      };
                  }},
                 {"playback.behavior", "播放行为",
