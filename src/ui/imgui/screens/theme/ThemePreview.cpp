@@ -1,7 +1,10 @@
 #include "ui/imgui/screens/theme/ThemePreview.h"
 
+#include "ui/imgui/panel/UiState.h"
 #include "ui/imgui/screens/theme/ThemeRuntime.h"
 #include "ui/imgui/screens/theme/ThemeShaders.h"
+
+#include "imgui.h"
 
 #include <map>
 
@@ -16,6 +19,9 @@ namespace ThemePreview {
 
         std::map<std::string, Entry> cache;
         Data live;
+        Data placeholder;
+        int resolvedFrame = -1;
+        int resolvedThisFrame = 0;
     }
 
     const Data& of(const std::string& id) {
@@ -33,6 +39,25 @@ namespace ThemePreview {
         auto found = cache.find(id);
         if (found != cache.end() && found->second.accent == inputs.accent && found->second.dark == dark) {
             return found->second.data;
+        }
+        if (ImGui::GetCurrentContext() != nullptr) {
+            int frame = ImGui::GetFrameCount();
+            if (frame != resolvedFrame) {
+                resolvedFrame = frame;
+                resolvedThisFrame = 0;
+            }
+            if (resolvedThisFrame >= 1) {
+                UiState::keepAnimating();
+                if (found != cache.end()) {
+                    return found->second.data;
+                }
+                placeholder.ok = true;
+                placeholder.palette = UiTheme::palette();
+                placeholder.style = ThemeStyle::current();
+                placeholder.paints = ThemePaintSpec::current();
+                return placeholder;
+            }
+            resolvedThisFrame++;
         }
         Entry entry;
         entry.accent = inputs.accent;
@@ -62,7 +87,7 @@ namespace ThemePreview {
     Scope::Scope(const std::string& id) {
         const Data& data = of(id);
         ThemeShaders::suppress(true);
-        if (!data.ok || id == ThemeRuntime::current()) {
+        if (!data.ok || id == ThemeRuntime::current() || &data == &placeholder) {
             return;
         }
         swapped = true;

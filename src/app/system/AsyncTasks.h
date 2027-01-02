@@ -19,7 +19,7 @@ public:
     ~AsyncTasks();
 
     void run(Work work, Failure fail);
-    void poll();
+    bool poll(size_t maxCallbacks = 0);
     void cancel();
     void stop();
 

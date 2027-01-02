@@ -243,20 +243,29 @@ namespace ShelfPages {
         float top = Page::top();
         float bottom = MainWindow::contentBottom();
         const Shelf::Recent& recent = Shelf::recent();
-        std::vector<MusicSearch::Song> songs;
-        std::vector<MusicRows::Row> items;
-        for (const Shelf::Played& played : recent.items) {
-            songs.push_back(played.song);
-            MusicRows::Row row = MusicRows::songRow(played.song);
-            row.key = "recent#" + row.key;
-            if (played.playedAt > 0) {
-                row.stat = MusicRows::moment(played.playedAt);
+        static std::vector<MusicSearch::Song> songs;
+        static size_t cachedCount = 0;
+        static std::int64_t cachedFirstId = -1;
+        static std::int64_t cachedFirstAt = -1;
+        static std::int64_t cachedLastId = -1;
+        size_t count = recent.items.size();
+        std::int64_t firstId = count > 0 ? recent.items.front().song.id : 0;
+        std::int64_t firstAt = count > 0 ? recent.items.front().playedAt : 0;
+        std::int64_t lastId = count > 0 ? recent.items.back().song.id : 0;
+        if (count != cachedCount || firstId != cachedFirstId || firstAt != cachedFirstAt || lastId != cachedLastId) {
+            cachedCount = count;
+            cachedFirstId = firstId;
+            cachedFirstAt = firstAt;
+            cachedLastId = lastId;
+            songs.clear();
+            songs.reserve(count);
+            for (const Shelf::Played& played : recent.items) {
+                songs.push_back(played.song);
             }
-            items.push_back(std::move(row));
         }
         float listOffset = TITLE_H + TITLE_GAP;
-        bool footer = recent.loading || !recent.problem.empty() || items.empty();
-        float contentH = listOffset + (float) items.size() * MusicRows::ROW_H + MusicGrid::footerHeight(footer) +
+        bool footer = recent.loading || !recent.problem.empty() || count == 0;
+        float contentH = listOffset + (float) count * MusicRows::ROW_H + MusicGrid::footerHeight(footer) +
                 MainWindow::contentInset();
         int playingRow = MusicRows::playingIndex(songs);
         float safeBottom = bottom - MainWindow::contentInset();
@@ -269,13 +278,39 @@ namespace ShelfPages {
                 MusicRows::prepareLocate("recent#locate", right, safeBottom, canLocate, false, Page::occluded());
         float y = top - scroll.offset;
         if (y + TITLE_H > top) {
-            heading("最近播放", items.empty() ? std::string() : std::to_string(items.size()) + " 首", left, right, y,
+            heading("最近播放", count == 0 ? std::string() : std::to_string(count) + " 首", left, right, y,
                     songs, "recent", blocked);
         }
         float listY = y + listOffset;
-        rows(items, songs, left, listY, width, top, bottom, blocked || locate.hovered);
-        float footY = listY + (float) items.size() * MusicRows::ROW_H;
-        if (MusicGrid::footer("recent#status", recent.problem, recent.loading && items.empty(), items.empty(),
+        {
+            int total = (int) count;
+            SongSelection::List selection("recent", songs.size(),
+                                          [](size_t i) -> const auto& { return songs[i]; }, 0,
+                                          SongSelection::Surface::Page, true);
+            MusicRows::card(left, listY, width, MusicRows::ROW_H, total, top, bottom);
+            int first = std::max(0, (int) std::floor((top - listY) / MusicRows::ROW_H));
+            int last = std::min(total - 1, (int) std::ceil((bottom - listY) / MusicRows::ROW_H));
+            bool rowBlocked = blocked || locate.hovered;
+            for (int i = first; i <= last; i++) {
+                const Shelf::Played& played = recent.items[(size_t) i];
+                MusicRows::Row row = MusicRows::songRow(played.song);
+                row.key = "recent#" + row.key;
+                if (played.playedAt > 0) {
+                    row.stat = MusicRows::moment(played.playedAt);
+                }
+                if (MusicRows::row(row, left, listY + (float) i * MusicRows::ROW_H, width, MusicRows::ROW_H, i, total,
+                                   std::string(), rowBlocked, &selection)) {
+                    Player::play(songs, (size_t) i);
+                }
+            }
+            for (int i = std::max(0, first - PREFETCH); i <= std::min(total - 1, last + PREFETCH); i++) {
+                if (i < first || i > last) {
+                    MusicRows::prefetch(songs[(size_t) i].cover);
+                }
+            }
+        }
+        float footY = listY + (float) count * MusicRows::ROW_H;
+        if (MusicGrid::footer("recent#status", recent.problem, recent.loading && count == 0, count == 0,
                               "还没有播放记录", left, right, footY, blocked)) {
             Shelf::refreshRecent();
         }
@@ -294,33 +329,29 @@ namespace ShelfPages {
         float top = Page::top();
         float bottom = MainWindow::contentBottom();
         const Shelf::Cloud& cloud = Shelf::cloud();
-        std::vector<MusicSearch::Song> songs;
-        std::vector<MusicRows::Row> items;
-        for (const Shelf::Stored& stored : cloud.items) {
-            songs.push_back(stored.song);
-            MusicRows::Row row = MusicRows::songRow(stored.song, MusicMenus::CLOUD);
-            row.key = "cloud#" + row.key;
-            row.stat = amount(stored.size);
-            std::int64_t song = stored.cloudId;
-            row.remove = [song](float x, float y) {
-                NewUi::openMenu(
-                        "cloud#remove",
-                        [song] {
-                            MenuItems items;
-                            items.push_back(
-                                    ActionMenuItem::make("从网盘删除", Icon::TRASH, [song] { Shelf::remove(song); })
-                                            ->dangerous()
-                                            ->confirmFirst());
-                            return items;
-                        },
-                        x - 150.0f, y + 4.0f, 160.0f);
-            };
-            items.push_back(std::move(row));
+        static std::vector<MusicSearch::Song> songs;
+        static size_t cachedCount = 0;
+        static std::int64_t cachedFirstId = -1;
+        static std::int64_t cachedLastId = -1;
+        static std::int64_t cachedUsed = -1;
+        size_t count = cloud.items.size();
+        std::int64_t firstId = count > 0 ? cloud.items.front().cloudId : 0;
+        std::int64_t lastId = count > 0 ? cloud.items.back().cloudId : 0;
+        if (count != cachedCount || firstId != cachedFirstId || lastId != cachedLastId || cloud.used != cachedUsed) {
+            cachedCount = count;
+            cachedFirstId = firstId;
+            cachedLastId = lastId;
+            cachedUsed = cloud.used;
+            songs.clear();
+            songs.reserve(count);
+            for (const Shelf::Stored& stored : cloud.items) {
+                songs.push_back(stored.song);
+            }
         }
         float usageOffset = TITLE_H + 6.0f;
         float listOffset = usageOffset + USAGE_H + TITLE_GAP;
-        bool footer = cloud.loading || cloud.more || !cloud.problem.empty() || items.empty();
-        float contentH = listOffset + (float) items.size() * MusicRows::ROW_H + MusicGrid::footerHeight(footer) +
+        bool footer = cloud.loading || cloud.more || !cloud.problem.empty() || count == 0;
+        float contentH = listOffset + (float) count * MusicRows::ROW_H + MusicGrid::footerHeight(footer) +
                 MainWindow::contentInset();
         int playingRow = MusicRows::playingIndex(songs);
         float safeBottom = bottom - MainWindow::contentInset();
@@ -359,12 +390,51 @@ namespace ShelfPages {
             }
         }
         float listY = y + listOffset;
-        rows(items, songs, left, listY, width, top, bottom, blocked || locate.hovered);
+        {
+            int total = (int) count;
+            SongSelection::Resource resource = [](size_t i) { return Shelf::cloud().items[i].cloudId; };
+            SongSelection::List selection("cloud", songs.size(),
+                                          [](size_t i) -> const auto& { return songs[i]; }, MusicMenus::CLOUD,
+                                          SongSelection::Surface::Page, true, resource);
+            MusicRows::card(left, listY, width, MusicRows::ROW_H, total, top, bottom);
+            int first = std::max(0, (int) std::floor((top - listY) / MusicRows::ROW_H));
+            int last = std::min(total - 1, (int) std::ceil((bottom - listY) / MusicRows::ROW_H));
+            bool rowBlocked = blocked || locate.hovered;
+            for (int i = first; i <= last; i++) {
+                const Shelf::Stored& stored = cloud.items[(size_t) i];
+                MusicRows::Row row = MusicRows::songRow(stored.song, MusicMenus::CLOUD);
+                row.key = "cloud#" + row.key;
+                row.stat = amount(stored.size);
+                std::int64_t song = stored.cloudId;
+                row.remove = [song](float x, float y) {
+                    NewUi::openMenu(
+                            "cloud#remove",
+                            [song] {
+                                MenuItems items;
+                                items.push_back(
+                                        ActionMenuItem::make("从网盘删除", Icon::TRASH, [song] { Shelf::remove(song); })
+                                                ->dangerous()
+                                                ->confirmFirst());
+                                return items;
+                            },
+                            x - 150.0f, y + 4.0f, 160.0f);
+                };
+                if (MusicRows::row(row, left, listY + (float) i * MusicRows::ROW_H, width, MusicRows::ROW_H, i, total,
+                                   std::string(), rowBlocked, &selection)) {
+                    Player::play(songs, (size_t) i);
+                }
+            }
+            for (int i = std::max(0, first - PREFETCH); i <= std::min(total - 1, last + PREFETCH); i++) {
+                if (i < first || i > last) {
+                    MusicRows::prefetch(songs[(size_t) i].cover);
+                }
+            }
+        }
         if (SongSelection::loading(cloud.more, !cloud.problem.empty()) && !cloud.loading) {
             Shelf::moreCloud();
         }
-        float footY = listY + (float) items.size() * MusicRows::ROW_H;
-        if (MusicGrid::footer("cloud#status", cloud.problem, cloud.loading || cloud.more, items.empty(),
+        float footY = listY + (float) count * MusicRows::ROW_H;
+        if (MusicGrid::footer("cloud#status", cloud.problem, cloud.loading || cloud.more, count == 0,
                               "网盘里还没有歌曲", left, right, footY, blocked)) {
             Shelf::moreCloud();
         }
@@ -711,7 +781,7 @@ namespace ShelfPages {
     }
 
     void openLocal() {
-        if (!LocalMusic::scanning()) {
+        if (!LocalMusic::scanned() && !LocalMusic::scanning()) {
             LocalMusic::refresh();
         }
     }

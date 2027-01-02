@@ -19,9 +19,9 @@ void AsyncTasks::run(Work work, Failure fail) {
     });
 }
 
-void AsyncTasks::poll() {
+bool AsyncTasks::poll(size_t maxCallbacks) {
     workers.reap();
-    finished.poll();
+    return finished.poll(maxCallbacks);
 }
 
 void AsyncTasks::cancel() {

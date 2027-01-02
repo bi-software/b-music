@@ -120,6 +120,7 @@ namespace UiRender {
     float deltaTime();
     float approach01(float current, float target, float speed);
     float approach(float current, float target, float speed);
+    float scrollApproach(float current, float target, float speed);
     float snapLayout(float value);
     void triangle(float cx, float cy, float size, float angle, uint32_t rgba);
     void scissor(float x, float y, float w, float h);

@@ -1,7 +1,10 @@
 #include "UiImages.h"
 #include "UiCommon.h"
 #include "UiHttp.h"
+#include "UiState.h"
 #include "../gl/UiGL.h"
+
+#include "imgui.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_NO_PSD
@@ -24,9 +27,19 @@ namespace UiImages {
     std::function<bool(const std::string&, Resolved&)> textureResolver;
     std::function<bool(const std::string&, Resolved&)> silhouetteResolver;
 
+    struct PendingDecoded {
+        int width = 0;
+        int height = 0;
+        int count = 0;
+        std::vector<unsigned char> rgba;
+        std::vector<int> untils;
+    };
+
     static std::mutex lock;
     static std::unordered_map<std::string, int> kinds;
-    static std::unordered_map<std::string, std::vector<unsigned char>> pending;
+    static std::unordered_map<std::string, PendingDecoded> pending;
+    static int promoteFrame = -1;
+    static int promotedThisFrame = 0;
     struct Frame {
         uint32_t texture;
         int until;
@@ -156,16 +169,78 @@ namespace UiImages {
         pending.clear();
     }
 
+    static bool decodePending(const std::vector<unsigned char>& data, PendingDecoded& out) {
+        if (isGif(data)) {
+            int* frameDelays = nullptr;
+            int width = 0;
+            int height = 0;
+            int count = 0;
+            int channels = 0;
+            unsigned char* pixels = stbi_load_gif_from_memory(data.data(), (int) data.size(), &frameDelays, &width,
+                                                              &height, &count, &channels, 4);
+            if (pixels != nullptr) {
+                if (count > 1 && width > 0 && height > 0) {
+                    size_t totalBytes = (size_t) width * (size_t) height * 4 * (size_t) count;
+                    out.width = width;
+                    out.height = height;
+                    out.count = count;
+                    out.rgba.assign(pixels, pixels + totalBytes);
+                    out.untils.reserve((size_t) count);
+                    int total = 0;
+                    for (int i = 0; i < count; i++) {
+                        total += std::max(20, frameDelays != nullptr ? frameDelays[i] : 100);
+                        out.untils.push_back(total);
+                    }
+                    stbi_image_free(pixels);
+                    if (frameDelays != nullptr) {
+                        stbi_image_free(frameDelays);
+                    }
+                    return true;
+                }
+                stbi_image_free(pixels);
+                if (frameDelays != nullptr) {
+                    stbi_image_free(frameDelays);
+                }
+            }
+        }
+        int width = 0;
+        int height = 0;
+        int channels = 0;
+        unsigned char* pixels = stbi_load_from_memory(data.data(), (int) data.size(), &width, &height, &channels, 4);
+        if (pixels == nullptr || width <= 0 || height <= 0) {
+            if (pixels != nullptr) {
+                stbi_image_free(pixels);
+            }
+            return false;
+        }
+        size_t totalBytes = (size_t) width * (size_t) height * 4;
+        out.width = width;
+        out.height = height;
+        out.count = 1;
+        out.rgba.assign(pixels, pixels + totalBytes);
+        stbi_image_free(pixels);
+        return true;
+    }
+
     static void fetchOne(const std::string& source, std::stop_token stop) {
         std::vector<unsigned char> data;
         int status = 0;
         bool ok = UiHttp::get(source, {}, 15000, 4194304, data, status, stop);
-        if (!ok || status != 200) {
+        if (!ok || status != 200 || stop.stop_requested()) {
+            setKind(source, KIND_FAILED);
+            return;
+        }
+        PendingDecoded decoded;
+        if (!decodePending(data, decoded)) {
             setKind(source, KIND_FAILED);
             return;
         }
         std::lock_guard<std::mutex> guard(lock);
-        pending[source] = std::move(data);
+        if (stopping) {
+            kinds[source] = KIND_FAILED;
+            return;
+        }
+        pending[source] = std::move(decoded);
     }
 
     uint32_t upload(const unsigned char* rgba, int width, int height) {
@@ -205,34 +280,60 @@ namespace UiImages {
     }
 
     void promote(const std::string& source) {
-        std::vector<unsigned char> data;
+        int currentFrame = ImGui::GetCurrentContext() != nullptr ? ImGui::GetFrameCount() : -1;
+        if (currentFrame != promoteFrame) {
+            promoteFrame = currentFrame;
+            promotedThisFrame = 0;
+        }
+        int frameBudget = 2;
+        if (currentFrame >= 0) {
+            float dt = std::clamp(ImGui::GetIO().DeltaTime, 1.0f / 240.0f, 1.0f / 20.0f);
+            frameBudget = std::clamp((int) std::lround(dt * 120.0f), 1, 4);
+        }
+        PendingDecoded decoded;
         {
             std::lock_guard<std::mutex> guard(lock);
             auto it = pending.find(source);
             if (it == pending.end()) {
                 return;
             }
-            data = std::move(it->second);
+            if (currentFrame >= 0 && promotedThisFrame >= frameBudget) {
+                UiState::keepAnimating();
+                return;
+            }
+            decoded = std::move(it->second);
             pending.erase(it);
         }
-        if (isGif(data) && promoteGif(source, data)) {
+        promotedThisFrame++;
+        if (decoded.count > 1) {
+            std::vector<Frame> frames;
+            frames.reserve((size_t) decoded.count);
+            size_t frameBytes = (size_t) decoded.width * (size_t) decoded.height * 4;
+            for (int i = 0; i < decoded.count; i++) {
+                uint32_t id = upload(decoded.rgba.data() + frameBytes * (size_t) i, decoded.width, decoded.height);
+                if (id == 0) {
+                    for (const Frame& existing : frames) {
+                        GLuint tex = existing.texture;
+                        UiGL::DeleteTextures(1, &tex);
+                    }
+                    setKind(source, KIND_FAILED);
+                    return;
+                }
+                frames.push_back(Frame{id, decoded.untils[(size_t) i]});
+            }
+            Image& image = images[source];
+            image.resolved = {frames.front().texture, decoded.width, decoded.height};
+            image.frames = std::move(frames);
+            setKind(source, KIND_TEXTURE);
+            promoted = true;
             return;
         }
-        int width = 0;
-        int height = 0;
-        int channels = 0;
-        unsigned char* pixels = stbi_load_from_memory(data.data(), (int) data.size(), &width, &height, &channels, 4);
-        if (pixels == nullptr) {
-            setKind(source, KIND_FAILED);
-            return;
-        }
-        uint32_t id = upload(pixels, width, height);
-        stbi_image_free(pixels);
+        uint32_t id = upload(decoded.rgba.data(), decoded.width, decoded.height);
         if (id == 0) {
             setKind(source, KIND_FAILED);
             return;
         }
-        images[source].resolved = {id, width, height};
+        images[source].resolved = {id, decoded.width, decoded.height};
         setKind(source, KIND_TEXTURE);
         promoted = true;
     }

@@ -15,6 +15,8 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -354,9 +356,19 @@ namespace AudioOutput {
         const MediaSession* stretchOwner = nullptr;
         std::uint64_t stretchSeeks = 0;
         std::string preferredDevice;
+        std::mutex deviceLock;
         std::vector<DeviceEntry> deviceEntries;
         bool deviceCacheValid = false;
+        bool deviceRefreshing = false;
         std::chrono::steady_clock::time_point deviceAskedAt;
+        std::thread deviceWorker;
+        struct DeviceWorkerJoiner {
+            ~DeviceWorkerJoiner() {
+                if (deviceWorker.joinable()) {
+                    deviceWorker.join();
+                }
+            }
+        } deviceWorkerJoiner;
         std::chrono::steady_clock::time_point revivedAt;
 
         float gain = 0.0f;
@@ -513,50 +525,58 @@ namespace AudioOutput {
             return true;
         }
 
-        void refreshDevices() {
-            deviceEntries.clear();
-            deviceCacheValid = true;
-            if (!ensureContext()) {
-                return;
+        std::vector<DeviceEntry> enumeratePlaybackDevices() {
+            std::vector<DeviceEntry> found;
+            ma_context probe;
+            ma_context_config config = ma_context_config_init();
+            if (ma_context_init(nullptr, 0, &config, &probe) != MA_SUCCESS) {
+                return found;
             }
             ma_device_info* playback = nullptr;
             ma_uint32 count = 0;
-            if (ma_context_get_devices(&context, &playback, &count, nullptr, nullptr) != MA_SUCCESS) {
-                return;
-            }
-            for (ma_uint32 i = 0; i < count; i++) {
-                if (playback[i].name[0] == '\0') {
-                    continue;
-                }
-                bool duplicate = false;
-                for (const DeviceEntry& entry : deviceEntries) {
-                    if (entry.name == playback[i].name) {
-                        duplicate = true;
-                        break;
+            if (ma_context_get_devices(&probe, &playback, &count, nullptr, nullptr) == MA_SUCCESS) {
+                for (ma_uint32 i = 0; i < count; i++) {
+                    if (playback[i].name[0] == '\0') {
+                        continue;
+                    }
+                    bool duplicate = false;
+                    for (const DeviceEntry& entry : found) {
+                        if (entry.name == playback[i].name) {
+                            duplicate = true;
+                            break;
+                        }
+                    }
+                    if (!duplicate) {
+                        found.push_back({playback[i].name, playback[i].id});
                     }
                 }
-                if (!duplicate) {
-                    deviceEntries.push_back({playback[i].name, playback[i].id});
-                }
             }
+            ma_context_uninit(&probe);
+            return found;
         }
 
-        const ma_device_id* findDevice(const std::string& name) {
+        std::optional<ma_device_id> findDevice(const std::string& name) {
             if (name.empty()) {
-                return nullptr;
+                return std::nullopt;
             }
-            for (const DeviceEntry& entry : deviceEntries) {
-                if (entry.name == name) {
-                    return &entry.id;
+            {
+                std::lock_guard<std::mutex> guard(deviceLock);
+                for (const DeviceEntry& entry : deviceEntries) {
+                    if (entry.name == name) {
+                        return entry.id;
+                    }
                 }
             }
-            refreshDevices();
+            std::vector<DeviceEntry> fresh = enumeratePlaybackDevices();
+            std::lock_guard<std::mutex> guard(deviceLock);
+            deviceEntries = std::move(fresh);
+            deviceCacheValid = true;
             for (const DeviceEntry& entry : deviceEntries) {
                 if (entry.name == name) {
-                    return &entry.id;
+                    return entry.id;
                 }
             }
-            return nullptr;
+            return std::nullopt;
         }
 
         bool startDevice() {
@@ -565,12 +585,12 @@ namespace AudioOutput {
             config.playback.channels = 2;
             config.sampleRate = (ma_uint32) pinnedRate;
             config.dataCallback = render;
-            const ma_device_id* selected = findDevice(preferredDevice);
-            config.playback.pDeviceID = selected;
+            std::optional<ma_device_id> selected = findDevice(preferredDevice);
+            config.playback.pDeviceID = selected ? &*selected : nullptr;
             ma_result result = MA_ERROR;
             if (ensureContext()) {
                 result = ma_device_init(&context, &config, &audioDevice);
-                if (result != MA_SUCCESS && selected != nullptr) {
+                if (result != MA_SUCCESS && selected.has_value()) {
                     config.playback.pDeviceID = nullptr;
                     result = ma_device_init(&context, &config, &audioDevice);
                 }
@@ -834,8 +854,15 @@ namespace AudioOutput {
             ma_context_uninit(&context);
             contextReady = false;
         }
-        deviceEntries.clear();
-        deviceCacheValid = false;
+        if (deviceWorker.joinable()) {
+            deviceWorker.join();
+        }
+        {
+            std::lock_guard<std::mutex> guard(deviceLock);
+            deviceEntries.clear();
+            deviceCacheValid = false;
+            deviceRefreshing = false;
+        }
         pinnedRate = 0;
         AudioPulse::clear();
         std::shared_ptr<MediaSession> next;
@@ -1027,15 +1054,32 @@ namespace AudioOutput {
 
     std::vector<std::string> devices() {
         std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-        bool returned = now - deviceAskedAt > DEVICE_IDLE;
-        deviceAskedAt = now;
-        if (!deviceCacheValid || returned) {
-            refreshDevices();
-        }
+        bool needRefresh = false;
         std::vector<std::string> names;
-        names.reserve(deviceEntries.size());
-        for (const DeviceEntry& entry : deviceEntries) {
-            names.push_back(entry.name);
+        {
+            std::lock_guard<std::mutex> guard(deviceLock);
+            bool returned = now - deviceAskedAt > DEVICE_IDLE;
+            deviceAskedAt = now;
+            if ((!deviceCacheValid || returned) && !deviceRefreshing) {
+                deviceRefreshing = true;
+                needRefresh = true;
+            }
+            names.reserve(deviceEntries.size());
+            for (const DeviceEntry& entry : deviceEntries) {
+                names.push_back(entry.name);
+            }
+        }
+        if (needRefresh) {
+            if (deviceWorker.joinable()) {
+                deviceWorker.join();
+            }
+            deviceWorker = std::thread([] {
+                std::vector<DeviceEntry> fresh = enumeratePlaybackDevices();
+                std::lock_guard<std::mutex> guard(deviceLock);
+                deviceEntries = std::move(fresh);
+                deviceCacheValid = true;
+                deviceRefreshing = false;
+            });
         }
         return names;
     }
@@ -1045,7 +1089,10 @@ namespace AudioOutput {
             return;
         }
         preferredDevice = name;
-        deviceCacheValid = false;
+        {
+            std::lock_guard<std::mutex> guard(deviceLock);
+            deviceCacheValid = false;
+        }
         if (opened) {
             restart();
         }
